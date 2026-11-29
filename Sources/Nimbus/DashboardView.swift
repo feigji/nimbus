@@ -21,7 +21,7 @@ struct DashboardView: View {
                     .foregroundColor(state.pal.faint)
                     .padding(EdgeInsets(top: 20, leading: 2, bottom: 10, trailing: 0))
 
-                HStack(spacing: 16) {
+                HStack(alignment: .top, spacing: 16) {
                     quickCard(page: .files, icon: "folder.fill", title: "文件", desc: "浏览和管理网盘文件")
                     quickCard(page: .tasks, icon: "arrow.up.arrow.down", title: "传输", desc: "下载与上传任务")
                     quickCard(page: .transfer, icon: "tray.and.arrow.down.fill", title: "转存", desc: "把分享链接存进网盘")
@@ -159,9 +159,15 @@ struct DashboardView: View {
                 .padding(.top, 8)
             }
         }
+        // 两张卡片等高（照设计稿 .grid2 align-items:stretch + .card height:100%），
+        // 内容顶部对齐。根因（实测截图量过：存储卡背景高约 117pt、账号卡约
+        // 130pt，明明都写了 height 168）：VStack 横向会撑满、纵向只按内容
+        // 高——.frame(height:168) 写在 .cardStyle 后面时，背景在 frame 之前
+        // 就按内容高定死了，frame 多出来的高度是透明的。所以定高必须写在
+        // .cardStyle 前面，让背景包住定高的框；这里写 132，cardStyle 再加
+        // 上下各 18pt 内边距，卡片总高 168pt。
+        .frame(height: 132, alignment: .top)
         .cardStyle(state.pal)
-        // 两张卡片等高（照设计稿 .grid2 align-items:stretch），内容顶部对齐。
-        .frame(height: 168, alignment: .top)
     }
 
     private var accountCard: some View {
@@ -195,9 +201,9 @@ struct DashboardView: View {
             }
             .padding(.top, 12)
         }
+        // 与容量卡片等高，内容顶部对齐（定高写在 .cardStyle 前面，见 storageCard 注释）。
+        .frame(height: 132, alignment: .top)
         .cardStyle(state.pal)
-        // 与容量卡片等高，内容顶部对齐。
-        .frame(height: 168, alignment: .top)
     }
 
     private func quickCard(page: Page, icon: String, title: String, desc: String) -> some View {
@@ -240,6 +246,10 @@ private struct QuickCardView: View {
                     .padding(.top, 2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            // 三张快捷卡等高：maxHeight:.infinity 写在 .cardStyle 前面，
+            // 让三张卡都撑到同行最高那张的高度（同仪表盘两卡的修法），
+            // 内容顶部对齐。
+            .frame(maxHeight: .infinity, alignment: .top)
             .cardStyle(state.pal, padding: 16)
             .overlay(
                 RoundedRectangle(cornerRadius: 22, style: .continuous)

@@ -120,7 +120,7 @@ struct FilesView: View {
                 .frame(maxHeight: .infinity)
                 .padding(.bottom, visibleSelected.isEmpty ? 0 : 64)
             }
-            .padding(EdgeInsets(top: 18, leading: 24, bottom: 18, trailing: 24))
+            .padding(EdgeInsets(top: 22, leading: 24, bottom: 18, trailing: 24))
             .onAppear { pruneStaleSelection() }
             .onChange(of: state.fItems) { _ in pruneStaleSelection() }
             .onChange(of: state.fChip) { _ in pruneStaleSelection() }
@@ -206,38 +206,26 @@ struct GlassActionBar: View {
     /// 以当前列表里真实可见的选中为准（不用 fSelected.count，见 FilesView.pruneStaleSelection）。
     private var single: Bool { state.selectedEntries().count == 1 }
 
-    /// 正文可用：仅单选非文件夹（任务 C：bdpan 区与全盘都显示，点后在 readContent 里分流）。
-    private var canReadContent: Bool {
-        guard single, let e = state.selectedEntry() else { return false }
-        return !e.isDir
-    }
-
     var body: some View {
         HStack(spacing: 2) {
             Text("已选 \(state.selectedEntries().count) 项")
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundColor(.white)
                 .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
-                .padding(.leading, 14)
                 .padding(.trailing, 4)
-            Divider()
-                .frame(height: 20)
-                .padding(.horizontal, 8)
+            gbDivider
             gbButton("下载", "arrow.down") { state.downloadSelected() }
             gbButton("分享", "square.and.arrow.up") { openShare() }
             gbButton("移动", "arrow.up.arrow.down") { state.openPickerForMove() }
-            gbButton("复制", "doc.on.doc") { state.openPickerForCopy() }
-            gbButton("重命名", "pencil", enabled: single) {
+            // 设计稿玻璃条只有 7 个按钮（下载/分享/移动/复制/重命名/详情/删除），
+            // 没有“正文”；用户要求操作条再去掉“复制”与“正文”——两者只在
+            // 右键菜单里保留（见 RowContextMenu），操作条上不再出现。
+            gbButton("修改", "pencil", enabled: single) {
                 if let e = state.selectedEntry() { state.renameBuf = e.name }
             }
             gbButton("详情", "info.circle") { state.detailModal.open = true }
-            gbButton("正文", "doc.text", enabled: canReadContent) {
-                if let e = state.selectedEntry() { readContent(entry: e, state: state) }
-            }
             gbButton("删除", "trash", danger: true) { state.deleteArmed = true }
-            Divider()
-                .frame(height: 20)
-                .padding(.horizontal, 8)
+            gbDivider
             Button {
                 state.clearSelection()
             } label: {
@@ -252,14 +240,42 @@ struct GlassActionBar: View {
             .buttonStyle(.plain)
             .onHover { closeHovered = $0 }
             .animation(.easeOut(duration: 0.18), value: closeHovered)
-            .padding(.trailing, 8)
         }
-        .padding(.vertical, 7)
-        .background(GlassBackground())
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-            .strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
-        .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
+        // 液态玻璃材质（照设计稿 .glassbar，旧版只是半透明 NSVisualEffectView）：
+        // 底是 .hudWindow 毛玻璃，上叠一层纵向渐变（白 .13 → .045 → .07，
+        // 顶亮底暗，玻璃的“透亮”感就靠它）+ 上亮下暗的渐变描边（顶 .42、
+        // 底 .10，照设计稿 border-top/bottom-color）+ 0 18px 42px 的投影。
+        // 圆角照设计稿是 999（胶囊），不是 22；内边距 8px 10px 8px 20px。
+        .padding(EdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 10))
+        .background(
+            ZStack {
+                GlassBackground()
+                LinearGradient(
+                    colors: [Color.white.opacity(0.13), Color.white.opacity(0.045),
+                             Color.white.opacity(0.07)],
+                    startPoint: .top, endPoint: .bottom)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 999, style: .continuous))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 999, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.42), Color.white.opacity(0.22),
+                                 Color.white.opacity(0.10)],
+                        startPoint: .top, endPoint: .bottom),
+                    lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.38), radius: 21, y: 9)
+    }
+
+    /// 设计稿 .gb-div：1px 宽、20px 高的竖线，白 .22 + 右侧 1px 黑 .12 阴影。
+    private var gbDivider: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.22))
+            .frame(width: 1, height: 20)
+            .shadow(color: .black.opacity(0.12), radius: 0, x: 1, y: 0)
+            .padding(.horizontal, 8)
     }
 
     private func gbButton(_ title: String, _ icon: String,
@@ -268,18 +284,21 @@ struct GlassActionBar: View {
         let hovered = hoveredButton == title
         return Button(action: action) {
             Label(title, systemImage: icon)
-                .font(.system(size: 13))
-                .foregroundColor(danger ? Palette.rgba(255, 122, 112) : .white.opacity(0.92))
+                .font(.system(size: 13.5))
+                .foregroundColor(danger ? Palette.rgba(255, 122, 112) : .white.opacity(0.94))
                 .padding(.horizontal, 11)
                 .padding(.vertical, 7)
                 .background(RoundedRectangle(cornerRadius: 999, style: .continuous)
                     .fill(hovered
+                          // 设计稿 .gb-btn.danger:hover 是 rgba(255,69,58,.18)，
+                          // 不是旧版的 .46；普通悬停白 .14。
                           ? (danger ? Palette.rgba(255, 69, 58, 46) : Color.white.opacity(0.14))
                           : Color.white.opacity(0.08)))
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.4)
+        // 设计稿 .gb-btn.disabled 是 opacity .32，不是 .4。
+        .opacity(enabled ? 1 : 0.32)
         .onHover { hoveredButton = $0 ? title : nil }
         .hoverLift(hovered && enabled)
     }
@@ -332,7 +351,7 @@ struct RowContextMenu: View {
             Label("复制", systemImage: "doc.on.doc")
         }
         Button { selectThen { state.renameBuf = entry.name } } label: {
-            Label("重命名", systemImage: "pencil")
+            Label("修改", systemImage: "pencil")
         }
         .disabled(renameDisabled)
         Button { selectThen { state.detailModal.open = true } } label: {
@@ -395,55 +414,63 @@ struct FilesGridView: View {
     /// 当前悬停的卡片（FileEntry.id = path），nil = 无悬停。
     @State private var hoveredId: String? = nil
 
-    /// 设计稿 .fgrid 是 3 列（原来写了 4 列）。
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
+    /// 设计稿 .fgrid 是 3 列、间距 16px（原来写了 4 列、12px 间距）。
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 16), count: 3)
 
     var body: some View {
         ScrollView {
-            LazyVGrid(columns: columns, spacing: 12) {
+            LazyVGrid(columns: columns, spacing: 16) {
                 ForEach(Array(state.filteredItems().enumerated()), id: \.element.id) { i, e in
                     let selected = state.fSelected.contains(e.path)
                     let hovered = hoveredId == e.id
                     VStack(spacing: 0) {
                         ZStack {
-                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
                                 .fill(state.pal.tile)
-                                .frame(width: 74, height: 74)
-                            FileGlyph(entry: e, size: 38)
+                                .frame(width: 56, height: 56)
+                            FileGlyph(entry: e, size: 30)
                             if !e.isDir {
                                 let ext = extOf(e.name)
                                 if !ext.isEmpty {
                                     Text(ext.uppercased())
                                         .font(.system(size: 9, weight: .bold))
                                         .foregroundColor(Palette.rgba(16, 40, 80))
-                                        .offset(y: 8)
+                                        .offset(y: 6)
                                 }
                             }
                         }
-                        .padding(.top, 12)
+                        .padding(.top, 10)
                         Text(e.name)
                             .font(.system(size: 13))
                             .foregroundColor(state.pal.text)
                             .multilineTextAlignment(.center)
                             .lineLimit(2)
                             .padding(.horizontal, 6)
-                            .padding(.top, 8)
+                            .padding(.top, 6)
                         Text(e.isDir ? "文件夹" : fmtSize(e.size))
                             .font(.system(size: 11.5))
                             .foregroundColor(state.pal.faint)
                             .padding(.top, 3)
-                            .padding(.bottom, 12)
+                            .padding(.bottom, 10)
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(height: 168)
+                    .frame(height: 148)
                     .background(RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(selected ? state.pal.accentSoft
+                        .fill(selected ? Palette.selFill
                               : (hovered ? state.pal.cardHover : state.pal.card)))
+                    // 选中态（访达风轻量）：1pt 淡蓝描边 + 淡蓝填充 + 轻微阴影，
+                    // 不用旧版 2pt 纯蓝粗边框（设计稿 .fcard.sel 是 2px outline，
+                    // 用户明确要求淡一点）。未选中时描边是常规 stroke。
                     .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .strokeBorder(selected ? state.pal.accent : state.pal.stroke,
-                                      lineWidth: selected ? 2 : 1))
-                    .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(Color.white.opacity(selected && hovered ? 0.05 : 0)))
+                        .strokeBorder(selected ? Palette.selStroke : state.pal.stroke,
+                                      lineWidth: 1))
+                    .shadow(color: selected ? Palette.rgba(47, 123, 255, 38) : .clear,
+                            radius: 8, y: 3)
+                    // 选中切换平滑过渡：填充/描边/阴影随 selected 渐变
+                    //（0.2s easeOut），不再“刷一下”瞬间跳变。selectItem
+                    // 本身只有一次 Set 赋值、无网络与整页刷新，卡顿感
+                    // 来自选中态没有动画，不是逻辑阻塞。
+                    .animation(.easeOut(duration: 0.2), value: selected)
                     .contentShape(Rectangle())
                     .hoverLift(hovered)
                     .onHover { hoveredId = $0 ? e.id : nil }
@@ -461,6 +488,12 @@ struct FilesGridView: View {
             }
             .padding(.bottom, 8)
         }
+        // 点列表/网格的空白处取消选中：ScrollView 整块可点，行上的点按
+        // 由行自己的 onTapGesture（更深层级）优先处理，不会误清；
+        // 空白处（行之间、列表下方）点按落到这里，清掉 fSelected。
+        // 右键空白处的上传/新建入口（BlankContextMenu）不受影响。
+        .contentShape(Rectangle())
+        .onTapGesture { state.clearSelection() }
         .contextMenu { BlankContextMenu() }
     }
 
@@ -512,12 +545,15 @@ struct FilesListView: View {
                     .padding(.horizontal, 14)
                     .frame(height: 54)
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(selected ? state.pal.accentSoft
+                        .fill(selected ? Palette.selFill
                               : (hovered ? state.pal.hoverBg : Color.clear)))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .fill(Color.white.opacity(selected && hovered ? 0.05 : 0)))
                     .contentShape(Rectangle())
                     .hoverLift(hovered)
+                    // 选中切换平滑过渡：填充随 selected 渐变（0.2s easeOut），
+                    // 与网格卡一致，不再“刷一下”瞬间跳变。
+                    .animation(.easeOut(duration: 0.2), value: selected)
                     .onHover { hoveredId = $0 ? e.id : nil }
                     .transition(.opacity.combined(with: .offset(y: 7)))
                     .animation(.easeOut(duration: 0.32).delay(Double(i) * 0.025),
@@ -533,6 +569,9 @@ struct FilesListView: View {
             }
             .padding(.bottom, 8)
         }
+        // 点空白处取消选中（与网格同理：行上的点按由行手势优先处理）。
+        .contentShape(Rectangle())
+        .onTapGesture { state.clearSelection() }
         .contextMenu { BlankContextMenu() }
     }
 
@@ -555,7 +594,7 @@ struct RenameEditorPanel: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Text("重命名")
+            Text("修改")
                 .font(.system(size: 13))
                 .foregroundColor(state.pal.muted)
             TextField("", text: Binding(
@@ -576,9 +615,9 @@ struct RenameEditorPanel: View {
                 let newName = (state.renameBuf ?? "").trimmingCharacters(in: .whitespaces)
                 if !newName.isEmpty && newName != entry.name {
                     if state.hasToken {
-                        state.send(.xRename(path: entry.path, newName: newName), "正在重命名")
+                        state.send(.xRename(path: entry.path, newName: newName), "正在修改")
                     } else {
-                        state.fMsg = "重命名需要全盘 API 授权（设置页）。"
+                        state.fMsg = "修改需要全盘 API 授权（设置页）。"
                         state.renameBuf = nil
                     }
                 } else {

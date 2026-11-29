@@ -216,7 +216,7 @@ struct TaskCard: View {
             }
         }
         .cardStyle(state.pal, padding: 16)
-        .padding(.bottom, 12)
+        .padding(.bottom, 16)
     }
 }
 
@@ -303,7 +303,7 @@ struct DoneTaskCard: View {
             .padding(.top, 10)
         }
         .cardStyle(state.pal, padding: 16)
-        .padding(.bottom, 12)
+        .padding(.bottom, 16)
     }
 }
 
@@ -375,7 +375,7 @@ struct RecordTaskCard: View {
             .padding(.top, 10)
         }
         .cardStyle(state.pal, padding: 16)
-        .padding(.bottom, 12)
+        .padding(.bottom, 16)
         .opacity(0.85)
     }
 }

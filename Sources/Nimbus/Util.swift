@@ -97,6 +97,15 @@ func extOf(_ name: String) -> String {
     return String(name[name.index(after: idx)...]).lowercased()
 }
 
+/// 拆文件名为主名 + 扩展名（扩展名不带点；无扩展名 / 以点开头的文件返回 ("", name) 式结果）。
+/// 供 moveToUnique 的“ (1)”重命名用：后缀加在主名后、扩展名前（`名 (1).rar`）。
+func splitNameExt(_ name: String) -> (stem: String, ext: String) {
+    guard let idx = name.lastIndex(of: "."),
+          idx != name.startIndex,
+          name.index(after: idx) != name.endIndex else { return (name, "") }
+    return (String(name[..<idx]), String(name[name.index(after: idx)...]))
+}
+
 /// 粗略分类：0 其他 1 视频 2 音频 3 图片 4 文档 5 压缩包
 func classify(name: String, category: Int64, isDir: Bool) -> Int64 {
     if isDir { return 0 }

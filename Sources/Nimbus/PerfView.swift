@@ -3,6 +3,12 @@ import SwiftUI
 struct PerfView: View {
     @EnvironmentObject var state: AppState
 
+    /// 悬停动画（hoverLift，见 Theme.swift：上浮 −2px + 阴影 + .easeOut 0.18）：
+    /// 三张统计卡共用一个 id（同一时间只可能悬停一张），KV 卡单独一个 Bool；
+    /// 可点击与不可点击的卡片用同一套强度。
+    @State private var hoveredStat: Int? = nil
+    @State private var hoveredKV = false
+
     private var engine: TransferEngine { state.transferEngine }
 
     /// 传输引擎是否正在跑任务（真实状态，非伪造进程数据）
@@ -38,7 +44,11 @@ struct PerfView: View {
             VStack(alignment: .leading, spacing: 0) {
                 PageTitle(title: "性能")
 
-                HStack(spacing: 16) {
+                // 三张卡等高：照设计稿 .grid3 align-items:stretch + .card height:100%；
+                // 旧版三张卡内容高低不一（第三张只有两行字），HStack 默认居中对齐，
+                // 看起来参差不齐。改成顶部对齐 + 每张卡 maxHeight:.infinity
+                //（写在 .cardStyle 前面，见 DashboardView 注释），都撑到同行最高。
+                HStack(alignment: .top, spacing: 16) {
                     VStack(alignment: .leading, spacing: 0) {
                         Text("CPU 占用")
                             .font(.system(size: 13))
@@ -53,7 +63,11 @@ struct PerfView: View {
                             .padding(.top, 12)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxHeight: .infinity, alignment: .top)
                     .cardStyle(state.pal, padding: 16)
+                    .contentShape(Rectangle())
+                    .onHover { hoveredStat = $0 ? 0 : nil }
+                    .hoverLift(hoveredStat == 0)
 
                     VStack(alignment: .leading, spacing: 0) {
                         Text("内存占用")
@@ -70,7 +84,11 @@ struct PerfView: View {
                             .padding(.top, 12)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxHeight: .infinity, alignment: .top)
                     .cardStyle(state.pal, padding: 16)
+                    .contentShape(Rectangle())
+                    .onHover { hoveredStat = $0 ? 1 : nil }
+                    .hoverLift(hoveredStat == 1)
 
                     VStack(alignment: .leading, spacing: 0) {
                         Text("bdpan 引擎")
@@ -86,7 +104,11 @@ struct PerfView: View {
                             .padding(.top, 8)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxHeight: .infinity, alignment: .top)
                     .cardStyle(state.pal, padding: 16)
+                    .contentShape(Rectangle())
+                    .onHover { hoveredStat = $0 ? 2 : nil }
+                    .hoverLift(hoveredStat == 2)
                 }
 
                 // 子进程明细：四个逻辑引擎。bdpan 与传输/上传引擎不常驻独立进程，
@@ -123,7 +145,7 @@ struct PerfView: View {
                               calls: "\(state.bdCalls) 次", uptime: "—", pal: state.pal)
                 }
                 .cardStyle(state.pal, padding: 20)
-                .padding(.top, 14)
+                .padding(.top, 16)
 
                 VStack(spacing: 0) {
                     KVRow(key: "界面进程内存", value: String(format: "%.0f MB", state.perfMemMB))
@@ -134,7 +156,10 @@ struct PerfView: View {
                     KVRow(key: "本次运行已持续", value: uptimeText)
                 }
                 .cardStyle(state.pal, padding: 20)
-                .padding(.top, 14)
+                .contentShape(Rectangle())
+                .onHover { hoveredKV = $0 }
+                .hoverLift(hoveredKV)
+                .padding(.top, 16)
             }
             .padding(EdgeInsets(top: 22, leading: 24, bottom: 24, trailing: 24))
         }
@@ -158,6 +183,9 @@ struct SmoothNumberText: View, Animatable {
 }
 
 private struct EngineRow: View {
+    /// 行悬停态（本 struct 只在 PerfView 用，@State 放行内即可）；
+    /// 表头行（header）不加悬停。
+    @State private var hovered = false
     var header = false
     let name: String
     let role: String
@@ -215,6 +243,9 @@ private struct EngineRow: View {
                 .monospacedDigit()
         }
         .padding(.vertical, 8)
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+        .hoverLift(!header && hovered)
     }
 }
 

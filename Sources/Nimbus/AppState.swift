@@ -60,6 +60,10 @@ final class AppState: ObservableObject {
     @Published var quotaError: String? = nil
     /// 最近一次全盘 API quota 的失败原文（仅作兜底失败时的合并提示用，不直接展示）。
     private var lastXQuotaError: String? = nil
+    /// 容量重试是否已排队：refreshQuota 在 busy 时被丢掉后 2 秒重试一次，
+    /// 防止“忙时丢请求、之后再也没人补发”导致容量一直读不出来；
+    /// 该标志保证同一时间最多一个重试在排队。
+    private var quotaRetryPending = false
     @Published var xUinfo: Any? = nil
     @Published var hasToken = false
 
@@ -291,34 +295,56 @@ final class AppState: ObservableObject {
     }
 
     // -----------------------------------------------------------------------
-    // 性能采样：每 1.2 秒进程内用 Mach task_info 读本进程 CPU% 与 RSS，
+    // 性能采样：每 1.2 秒进程内用 Mach task_info 读本进程 CPU% 与内存，
     // 不再每 1.2 秒起一个 ps 子进程（与 Rust 版的 ps 做法比：少一次
     // fork/exec + 管道往返；采样间隔与发布字段名不变，PerfView 不用改）。
-    // 口径说明（真机验证点，见汇总）：
-    // - 内存：TASK_BASIC_INFO 的 resident_size，与 ps rss 是同一量（常驻内存字节数）。
-    // - CPU：同结构里的 user_time + system_time 是本进程累计消耗的 CPU 秒数，
-    //   两次采样差值 / 墙钟间隔 × 100 = 1.2 秒区间平均 %CPU；ps 的 %CPU 是
-    //   衰减平均值，口径不同——稳态下两者一致，CPU 突增/突降后的 1~2 个采样内会有差异。
-    //   多线程时可超过 100%（与 ps 一致：按单核折算，不除以核数）。
+    // 口径说明（用户 2026-11-29 反馈：性能页 200+MB，活动监视器才 100+MB）：
+    // - 内存：TASK_VM_INFO 的 phys_footprint（物理占用），与活动监视器
+    //   “内存”列同一口径。旧版用 TASK_BASIC_INFO 的 resident_size（常驻
+    //   内存），把 dyld 共享缓存、各 framework 的共享页全额算进本进程；
+    //   phys_footprint 把共享内存按份摊/不重复计，只算本进程真正独占的
+    //   部分。SwiftUI 应用共享库多，resident_size 比 phys_footprint
+    //   大一倍左右是正常的——口径不同，不是漏报，也不是内存泄漏。
+    //   峰值（perfMemHist 的最大值、曲线上沿）与本值同口径，都是
+    //   phys_footprint。
+    // - CPU：TASK_BASIC_INFO 里的 user_time + system_time 是本进程累计
+    //   消耗的 CPU 秒数（task_vm_info 里没有时间字段，所以 CPU 仍从
+    //   BASIC 取），两次采样差值 / 墙钟间隔 × 100 = 1.2 秒区间平均
+    //   %CPU；ps 的 %CPU 是衰减平均值，口径不同——稳态下两者一致，
+    //   CPU 突增/突降后的 1~2 个采样内会有差异。多线程时可超过
+    //   100%（与 ps 一致：按单核折算，不除以核数）。
     // -----------------------------------------------------------------------
 
-    /// 进程内采样：Mach task_info，一次调用同时取累计 CPU 秒数与常驻内存。
+    /// 进程内采样：Mach task_info，一次取 CPU 累计秒数（TASK_BASIC_INFO）
+    /// 与物理占用内存（TASK_VM_INFO 的 phys_footprint，与活动监视器同口径）。
     /// 失败（正常情况下不会）返回 nil，调用方跳过本次采样、保留上次显示值。
     /// nonisolated：纯 Mach 系统调用，不碰任何 actor 状态；调用方是 Timer
     /// 闭包（同步 nonisolated 上下文），否则 Swift 6 语言模式下报错。
-    nonisolated private static func sampleProcessUsage() -> (cpuTotal: Double, rssBytes: UInt64)? {
-        var info = task_basic_info_data_t()
-        var count = mach_msg_type_number_t(
+    nonisolated private static func sampleProcessUsage() -> (cpuTotal: Double, memBytes: UInt64)? {
+        // CPU 时间：task_vm_info 里没有累计时间字段，从 BASIC 取。
+        var basic = task_basic_info_data_t()
+        var basicCount = mach_msg_type_number_t(
             MemoryLayout<task_basic_info_data_t>.size / MemoryLayout<integer_t>.size)
-        let kr = withUnsafeMutablePointer(to: &info) {
-            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                task_info(mach_task_self_, task_flavor_t(TASK_BASIC_INFO), $0, &count)
+        let krBasic = withUnsafeMutablePointer(to: &basic) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(basicCount)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_BASIC_INFO), $0, &basicCount)
             }
         }
-        guard kr == KERN_SUCCESS else { return nil }
-        let cpu = Double(info.user_time.seconds) + Double(info.user_time.microseconds) / 1_000_000
-            + Double(info.system_time.seconds) + Double(info.system_time.microseconds) / 1_000_000
-        return (cpu, UInt64(info.resident_size))
+        guard krBasic == KERN_SUCCESS else { return nil }
+        // 内存：phys_footprint（物理占用），与活动监视器“内存”列同一口径；
+        // 不要用 resident_size——它把共享页全额计入，会比活动监视器大一倍左右。
+        var vm = task_vm_info_data_t()
+        var vmCount = mach_msg_type_number_t(
+            MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let krVM = withUnsafeMutablePointer(to: &vm) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(vmCount)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &vmCount)
+            }
+        }
+        guard krVM == KERN_SUCCESS else { return nil }
+        let cpu = Double(basic.user_time.seconds) + Double(basic.user_time.microseconds) / 1_000_000
+            + Double(basic.system_time.seconds) + Double(basic.system_time.microseconds) / 1_000_000
+        return (cpu, UInt64(vm.phys_footprint))
     }
 
     private func startPerfSampler() {
@@ -336,7 +362,7 @@ final class AppState: ObservableObject {
             }
             lastCPU = sample.cpuTotal
             lastAt = now
-            let memMB = Double(sample.rssBytes) / 1_048_576.0
+            let memMB = Double(sample.memBytes) / 1_048_576.0
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 // 首个采样没有“上次”可算差值，CPU 保持上次显示值（初始为 0），只更新内存。
@@ -424,7 +450,21 @@ final class AppState: ObservableObject {
             case .success(let v):
                 quotaBd = v
                 quotaError = nil
+                // 先取再清：下面解析失败时要把全盘 API 的失败原文拼进提示里。
+                let xe = lastXQuotaError
                 lastXQuotaError = nil
+                // bdpan quota 成功不等于容量能显示：storageNumbers() 从
+                // quotaBd 里解析 /data/total 与 /data/used，解析不到（返回
+                // 形态与预期不符）时 total 为 0、返回 nil；旧版这里只清
+                // quotaError、不报错，仪表盘就永远停在“容量读取中…”。
+                // 现在解析不到就如实报出来，不再静默。
+                if storageNumbers() == nil {
+                    if let xe {
+                        quotaError = "全盘 API 容量查询失败：\(xe)；bdpan 返回的容量数据无法解析"
+                    } else {
+                        quotaError = "bdpan 返回的容量数据无法解析（total 缺失）"
+                    }
+                }
                 if accountRefreshPending {
                     accountRefreshPending = false
                     send(.whoami, "正在刷新账号")
@@ -583,6 +623,12 @@ final class AppState: ObservableObject {
                     send(.quotaBd, "正在查询容量")
                 } else {
                     // bdpan 已有数：容量照常显示，不报全盘 API 的错。
+                    // 但 bdpan 的数若解析不出来（storageNumbers 仍为 nil），
+                    // 仪表盘会一直“容量读取中…”：这时如实报全盘 API 的失败，
+                    // 不再静默。
+                    if storageNumbers() == nil {
+                        quotaError = "全盘 API 容量查询失败：\(e)；bdpan 也没有可用容量数据"
+                    }
                     if accountRefreshPending {
                         accountRefreshPending = false
                         send(.whoami, "正在刷新账号")
@@ -841,7 +887,24 @@ final class AppState: ObservableObject {
     /// 容量刷新：有全盘 API token 时优先走全盘 API quota
     ///（GET /rest/2.0/xpan/nas?method=quota，返回 total/used，全盘口径），
     /// 失败时 handle(.xQuota) 再 fallback 到 bdpan quota；无 token 时直接走 bdpan。
+    /// send() 有 busy 守卫：正忙时这次请求会被直接丢掉（仪表盘 30 秒定时器、
+    /// 切回仪表盘、文件操作后刷新都可能撞上忙时），旧版丢了就丢了、不补发，
+    /// 容量可能一直停在“读取中”。现在忙时 2 秒后重试一次（只排一个重试），
+    /// 仍忙就等下一次定时器/手动“重新读取”，不无限排队。
     func refreshQuota() {
+        if busy != nil {
+            guard !quotaRetryPending else { return }
+            quotaRetryPending = true
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let self else { return }
+                self.quotaRetryPending = false
+                if self.storageNumbers() == nil {
+                    self.refreshQuota()
+                }
+            }
+            return
+        }
         if hasToken {
             send(.xQuota, "正在查询容量")
         } else {
@@ -921,14 +984,30 @@ final class AppState: ObservableObject {
     /// 中转再归位（未经真机验证））；上传进传输页
     /// 任务列表，完成后经 uploadEngine tasks 变化触发仪表盘刷新。
     /// 面板取消则什么都不做。不做假演示任务。
+    /// 弹出方式：旧版用 panel.runModal()——同步阻塞主线程，界面先冻住
+    /// 再“刷一下”弹出选择器，很突兀。改成 beginSheetModal：以 sheet
+    /// 形式贴在 Nimbus 窗口上滑入滑出（系统自带动效），不阻塞主线程，
+    /// 选完后在 completion 里再启动上传；找不到主窗口时才回退 runModal。
     func uploadFiles() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
         panel.message = "选择要上传到「\(fCur)」的文件"
-        guard panel.runModal() == .OK else { return }
-        let urls = panel.urls
+        guard let window = NSApp.windows.first(where: { $0.title == "Nimbus" }) else {
+            guard panel.runModal() == .OK else { return }
+            startUploads(urls: panel.urls)
+            return
+        }
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .OK else { return }
+            self.startUploads(urls: panel.urls)
+        }
+    }
+
+    /// 选完文件后真正启动上传（uploadFiles 的 sheet 回调与 runModal
+    /// 回退共用）：建任务、记动态、切到传输页。
+    private func startUploads(urls: [URL]) {
         guard !urls.isEmpty else { return }
         for url in urls {
             uploadEngine.start(localURL: url, destDir: fCur,
@@ -1017,9 +1096,12 @@ final class AppState: ObservableObject {
         switch pg {
         case .recycle:
             // 每次进入回收站都重新拉取（不要只拉一次：删/恢复后回来要看到最新数据）。
-            // send 自带 busy 守卫：正忙时这次请求会被丢掉，下次进入再拉。
+            // 用 sendForce：send 的 busy 守卫会在正忙时把这次请求丢掉，而
+            // 回收站页没有任何重试——用户切进来正好撞上仪表盘 quota/whoami
+            // 在跑时，页面就一直空白、无转圈、无报错（“回收站还是没读到”
+            // 的根因）。引擎队列本身是串行的，sendForce 只排队、不并行。
             if hasToken {
-                send(.xRecycleList, "正在加载回收站")
+                sendForce(.xRecycleList, "正在加载回收站")
             }
         case .files:
             if !fLoaded { refreshFiles() }

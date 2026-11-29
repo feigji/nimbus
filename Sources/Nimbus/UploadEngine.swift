@@ -53,11 +53,20 @@ import Combine
 //   - 跨 uploadId 的分片复用是否被服务端接受未经真机验证：若合并因此
 //     失败，会走 31363 恢复轮（重新 precreate + 只补传缺失分片），
 //     第二轮仍失败才清断点，不死循环（见 attemptUpload 的 recoveryUsed）。
-//   - 31363（block miss，HTTP 403）的恢复：见 isBlockMissError 与
-//     attemptUpload——阶段续传里只重试合并再报 31363 时落到正常路径，
-//     正常路径里第一轮 create 报 31363 时同一次 attempt 内自动恢复一轮
-//     （新 uploadId + 服务端剩余列表只补传缺失分片），第二轮再报才失败
-//     并清掉本地断点；31363 不是无权错误，不触发 staging 回退。
+//   - 31363（block miss，HTTP 403）的根因（2026-11-29 真机复现后定位）：
+//     旧版 create 根本没传 uploadid——分片是按 precreate 返回的 uploadId
+//     存下的，合并时 create 不带该 id，服务端找不到分片就报 block miss，
+//     哪怕四个诊断数字全对。已修：XpanClient.createFile 现强制要求
+//     uploadId（见 Xpan.swift 注释，核对 alist driver.go Put step.3）；
+//     阶段续传只重试合并时传旧 uploadId。上一轮的 error_code/md5 校验
+//     只能拦住“坏片记完成”，拦不住“create 没带 uploadid”，所以没解决问题。
+//     恢复轮逻辑保留（uploadId 过期等仍可能报 31363，见 isBlockMissError）。
+//   - precreate 现照 alist 首次上传带 content-md5（整文件 MD5）与
+//     slice-md5（前 256KB 的 MD5），服务端可据此秒传（returnType==2）；
+//     31363 恢复轮重新 precreate 时不带（alist 恢复时传 ""）。
+//   - rtype：precreate 与 create 都传 1 且保持一致；alist precreate 用 3，
+//     但 3 的文档含义本次未能核实（百度文档页取不到），不盲目跟。
+//     precreate 用 1 已在真机上成功返回 uploadid 与剩余分片列表。
 //
 // 阶段与重试（100% 后失败 / 重试从头开始的修复）：
 // - 失败信息带阶段名：预创建失败 / 分片 N 上传失败 / 合并失败 /
@@ -271,9 +280,16 @@ actor UploadChunkReader {
 /// DownloadRunnerEvent / DownloadOutcome / SpeedTracker。
 struct UploadRunner: @unchecked Sendable {
     let tokenReader: @Sendable () -> String?
-    let precreate: @Sendable (String, UInt64, [String], Int) async throws -> PrecreateResult
+    /// precreate 闭包：(path, size, blockList, rtype, contentMD5, sliceMD5)。
+    /// contentMD5/sliceMD5 只在首次 precreate 带（秒传用，见 XpanClient.precreate）；
+    /// 31363 恢复轮重新 precreate 时传 ""（照 alist）。
+    let precreate: @Sendable (String, UInt64, [String], Int, String, String) async throws -> PrecreateResult
     let locateUpload: @Sendable () async throws -> [String]
-    let createFile: @Sendable (String, UInt64, [String], Int) async throws -> Void
+    /// createFile 闭包：(path, uploadId, size, blockList, rtype)。
+    /// uploadId 是 precreate 返回的本次上传会话 id，**必须传**（见文件头
+    /// 31363 根因与 XpanClient.createFile 注释）；阶段续传只重试合并时
+    /// 传旧 uploadId。
+    let createFile: @Sendable (String, String, UInt64, [String], Int) async throws -> Void
     let uploader: @Sendable (String, String, Int, Data) async throws -> Void
     let moveTo: @Sendable (String, String) async throws -> Void
     let listDir: @Sendable (String) async throws -> [FileEntry]
@@ -286,12 +302,22 @@ struct UploadRunner: @unchecked Sendable {
         Insecure.MD5.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// 按 chunkSize 流式读文件，返回每片 MD5（与 precreate 的 block_list 对应）。
+    /// 按 chunkSize 流式读文件，返回每片 MD5（与 precreate 的 block_list 对应），
+    /// 顺带算整文件 MD5（content-md5）与前 256KB 的 MD5（slice-md5）：
+    /// 照 alist Put 的做法（driver.go:440-519），首次 precreate 带这两个字段
+    /// 才能秒传；只多一次流式读里的两次 MD5 累加，不多读文件。
     /// 同步读（调用方在 Task.detached 后台线程里跑，不阻塞主线程）；大文件
-    /// 也只占一片内存。totalBytes==0 返回 []。
-    static func chunkMD5s(localURL: URL, chunkSize: Int, totalBytes: UInt64) throws -> [String] {
+    /// 也只占一片内存。totalBytes==0 返回空 blockList 与空 MD5
+    ///（0 字节文件不走秒传判断，直接 precreate + create）。
+    struct ChunkFingerprints {
+        var blockList: [String]
+        var contentMD5: String
+        var sliceMD5: String
+    }
+
+    static func chunkFingerprints(localURL: URL, chunkSize: Int, totalBytes: UInt64) throws -> ChunkFingerprints {
         guard chunkSize > 0 else { throw Fail("分片大小无效") }
-        guard totalBytes > 0 else { return [] }
+        guard totalBytes > 0 else { return ChunkFingerprints(blockList: [], contentMD5: "", sliceMD5: "") }
         guard let handle = try? FileHandle(forReadingFrom: localURL) else {
             throw Fail("无法打开本地文件")
         }
@@ -299,6 +325,9 @@ struct UploadRunner: @unchecked Sendable {
         var out: [String] = []
         out.reserveCapacity(Int((totalBytes + UInt64(chunkSize) - 1) / UInt64(chunkSize)))
         var remaining = totalBytes
+        var fileMD5 = Insecure.MD5()
+        var sliceMD5 = Insecure.MD5()
+        var sliceRemaining = 256 * 1024
         while remaining > 0 {
             try Task.checkCancellation()
             let n = min(UInt64(chunkSize), remaining)
@@ -306,9 +335,22 @@ struct UploadRunner: @unchecked Sendable {
                 throw Fail("读取本地文件失败（分片 \(out.count)）")
             }
             out.append(md5Hex(data))
+            fileMD5.update(data: data)
+            if sliceRemaining > 0 {
+                let take = min(data.count, sliceRemaining)
+                sliceMD5.update(data: data.prefix(take))
+                sliceRemaining -= take
+            }
             remaining -= UInt64(data.count)
         }
-        return out
+        let content = fileMD5.finalize().map { String(format: "%02x", $0) }.joined()
+        let slice = sliceMD5.finalize().map { String(format: "%02x", $0) }.joined()
+        return ChunkFingerprints(blockList: out, contentMD5: content, sliceMD5: slice)
+    }
+
+    /// 旧入口保留：只返回每片 MD5（测试/外部调用兼容）。
+    static func chunkMD5s(localURL: URL, chunkSize: Int, totalBytes: UInt64) throws -> [String] {
+        try chunkFingerprints(localURL: localURL, chunkSize: chunkSize, totalBytes: totalBytes).blockList
     }
 
     // MARK: 无权访问判定（回退触发条件）
@@ -360,10 +402,12 @@ struct UploadRunner: @unchecked Sendable {
             guard fm.fileExists(atPath: localURL.path) else {
                 throw Fail("本地文件不存在：\(localURL.lastPathComponent)")
             }
-            // 全部 chunk MD5（block_list），流式读，不进内存大文件。
-            // 回退时复用同一份 blockList，不用重算。
-            let blockList = try Self.chunkMD5s(
+            // 全部 chunk MD5（block_list）+ 整文件 MD5（content-md5）+
+            // 前 256KB 的 MD5（slice-md5），一次流式读算完，不进内存大文件。
+            // 回退时复用同一份指纹，不用重算；秒传字段只在首次 precreate 带。
+            let fingerprints = try Self.chunkFingerprints(
                 localURL: localURL, chunkSize: chunkSize, totalBytes: total)
+            let blockList = fingerprints.blockList
 
             // 断点续传：按状态文件记录的 route 继续；无记录（首次启动）
             // 默认 direct（主流程）。route 不合法的值一律按 direct 处理。
@@ -382,7 +426,9 @@ struct UploadRunner: @unchecked Sendable {
                 try await attemptUpload(
                     route: route, snapshot: snapshot, stagingPath: stagingPath,
                     destDir: destDir, localURL: localURL, chunkSize: chunkSize,
-                    parallelism: parallelism, blockList: blockList, events: events)
+                    parallelism: parallelism, blockList: blockList,
+                    contentMD5: fingerprints.contentMD5, sliceMD5: fingerprints.sliceMD5,
+                    events: events)
             } catch {
                 // 直接上传无权（预创建/分片/合并任一阶段文案含 31064 等
                 // 信号）→ 回退 staging，任务不标失败。
@@ -402,7 +448,9 @@ struct UploadRunner: @unchecked Sendable {
                     try await attemptUpload(
                         route: route, snapshot: snapshot, stagingPath: stagingPath,
                         destDir: destDir, localURL: localURL, chunkSize: chunkSize,
-                        parallelism: parallelism, blockList: blockList, events: events)
+                        parallelism: parallelism, blockList: blockList,
+                        contentMD5: fingerprints.contentMD5, sliceMD5: fingerprints.sliceMD5,
+                        events: events)
                 } else {
                     throw error
                 }
@@ -501,6 +549,7 @@ struct UploadRunner: @unchecked Sendable {
     private func attemptUpload(route: String, snapshot: DownloadTask, stagingPath: String,
                                destDir: String, localURL: URL, chunkSize: Int,
                                parallelism: Int, blockList: [String],
+                               contentMD5: String, sliceMD5: String,
                                events: DownloadEventBox) async throws {
         try Task.checkCancellation()
         let remotePath = route == UploadStateFile.routeStaging
@@ -533,7 +582,9 @@ struct UploadRunner: @unchecked Sendable {
             }
             var phaseResumeDone = false
             do {
-                try await createFile(remotePath, total, blockList, 1)
+                // 阶段续传只重试合并：分片是在旧 uploadId 名下传的，create
+                // 必须带这个旧 uploadId（不带就报 31363，见文件头根因）。
+                try await createFile(remotePath, savedUploadId, total, blockList, 1)
                 var done = saved
                 done.created = true
                 savePhaseState(done, for: localURL)
@@ -564,7 +615,10 @@ struct UploadRunner: @unchecked Sendable {
         while true {
         let pre: PrecreateResult
         do {
-            pre = try await precreate(remotePath, total, blockList, 1)
+            // 首次 precreate 带 content-md5/slice-md5（秒传用，照 alist）；
+            // 31363 恢复轮重新 precreate 时不带（alist 恢复时传 ""）。
+            let md5s = recoveryUsed ? ("", "") : (contentMD5, sliceMD5)
+            pre = try await precreate(remotePath, total, blockList, 1, md5s.0, md5s.1)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -643,7 +697,9 @@ struct UploadRunner: @unchecked Sendable {
         }
 
         do {
-            try await createFile(remotePath, total, blockList, 1)
+            // 合并必须带本次 precreate 返回的 uploadId（不带就报 31363，
+            // 见文件头根因与 XpanClient.createFile 注释）。
+            try await createFile(remotePath, uploadId, total, blockList, 1)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -779,9 +835,9 @@ final class UploadEngine: ObservableObject {
     var maxConcurrentFiles: Int = defaultMaxConcurrentFiles
 
     private let tokenReader: @Sendable () -> String?
-    private let precreate: @Sendable (String, UInt64, [String], Int) async throws -> PrecreateResult
+    private let precreate: @Sendable (String, UInt64, [String], Int, String, String) async throws -> PrecreateResult
     private let locateUpload: @Sendable () async throws -> [String]
-    private let createFile: @Sendable (String, UInt64, [String], Int) async throws -> Void
+    private let createFile: @Sendable (String, String, UInt64, [String], Int) async throws -> Void
     private let uploader: @Sendable (String, String, Int, Data) async throws -> Void
     private let moveTo: @Sendable (String, String) async throws -> Void
     private let listDir: @Sendable (String) async throws -> [FileEntry]
@@ -799,9 +855,9 @@ final class UploadEngine: ObservableObject {
     ///     返回假数据的闭包。
     init(session: URLSession? = nil,
          tokenReader: (@Sendable () -> String?)? = nil,
-         precreate: (@Sendable (String, UInt64, [String], Int) async throws -> PrecreateResult)? = nil,
+         precreate: (@Sendable (String, UInt64, [String], Int, String, String) async throws -> PrecreateResult)? = nil,
          locateUpload: (@Sendable () async throws -> [String])? = nil,
-         createFile: (@Sendable (String, UInt64, [String], Int) async throws -> Void)? = nil,
+         createFile: (@Sendable (String, String, UInt64, [String], Int) async throws -> Void)? = nil,
          uploader: (@Sendable (String, String, Int, Data) async throws -> Void)? = nil,
          moveTo: (@Sendable (String, String) async throws -> Void)? = nil,
          listDir: (@Sendable (String) async throws -> [FileEntry])? = nil) {
@@ -821,13 +877,15 @@ final class UploadEngine: ObservableObject {
         LocalStore.loadToken()
     }
 
-    nonisolated static func defaultPrecreate(path: String, size: UInt64, blockList: [String], rtype: Int) async throws -> PrecreateResult {
+    nonisolated static func defaultPrecreate(path: String, size: UInt64, blockList: [String], rtype: Int,
+                                             contentMD5: String = "", sliceMD5: String = "") async throws -> PrecreateResult {
         guard let token = LocalStore.loadToken(), !token.isEmpty else {
             throw Fail("尚未授权全盘 API（请到设置页粘贴 access_token）")
         }
         return try await Task.detached(priority: .userInitiated) {
             let client = XpanClient(token: token, calls: Counter())
-            return try client.precreate(path: path, size: size, blockList: blockList, rtype: rtype)
+            return try client.precreate(path: path, size: size, blockList: blockList, rtype: rtype,
+                                        contentMD5: contentMD5, sliceMD5: sliceMD5)
         }.value
     }
 
@@ -839,13 +897,13 @@ final class UploadEngine: ObservableObject {
         }.value
     }
 
-    nonisolated static func defaultCreateFile(path: String, size: UInt64, blockList: [String], rtype: Int) async throws {
+    nonisolated static func defaultCreateFile(path: String, uploadId: String, size: UInt64, blockList: [String], rtype: Int) async throws {
         guard let token = LocalStore.loadToken(), !token.isEmpty else {
             throw Fail("尚未授权全盘 API（请到设置页粘贴 access_token）")
         }
         try await Task.detached(priority: .userInitiated) {
             let client = XpanClient(token: token, calls: Counter())
-            try client.createFile(path: path, size: size, blockList: blockList, rtype: rtype)
+            try client.createFile(path: path, uploadId: uploadId, size: size, blockList: blockList, rtype: rtype)
         }.value
     }
 

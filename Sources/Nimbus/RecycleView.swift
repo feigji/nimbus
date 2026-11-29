@@ -16,7 +16,8 @@ struct RecycleView: View {
                 Spacer()
                 SmallButton(title: "刷新") {
                     state.rLoaded = false
-                    state.send(.xRecycleList, "正在加载回收站")
+                    state.rMsg = ""
+                    state.sendForce(.xRecycleList, "正在加载回收站")
                 }
                 if state.rClearArmed {
                     DangerButton(title: "确认清空？", enabled: !busy, compact: true) {
@@ -39,6 +40,17 @@ struct RecycleView: View {
                     .foregroundColor(state.pal.gold)
                 Spacer()
             } else {
+                if !state.rLoaded {
+                    // 加载中：旧版这里什么都不画，请求被 busy 丢掉时页面
+                    // 就是一片空白、用户分不清是在加载还是没数据。
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("正在加载回收站…")
+                            .font(.system(size: 13))
+                            .foregroundColor(state.pal.muted)
+                    }
+                    .padding(.bottom, 8)
+                }
                 if !state.rMsg.isEmpty {
                     Text(state.rMsg)
                         .font(.system(size: 13))
@@ -108,9 +120,10 @@ struct RecycleView: View {
         .animation(.easeOut(duration: 0.35), value: state.rItems.isEmpty)
         .onAppear {
             // 每次进入回收站页都重新拉取（不要只拉一次）。
-            // send 自带 busy 守卫：正忙时这次请求会被丢掉，下次进入再拉。
+            // 用 sendForce：send 的 busy 守卫会丢请求，且本页无重试，
+            // 撞上忙时就一直空白（见 gotoPage 注释）。
             if state.hasToken {
-                state.send(.xRecycleList, "正在加载回收站")
+                state.sendForce(.xRecycleList, "正在加载回收站")
             }
         }
     }

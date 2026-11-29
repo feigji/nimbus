@@ -204,10 +204,22 @@ struct TransferView: View {
             }
             .padding(EdgeInsets(top: 22, leading: 24, bottom: 24, trailing: 24))
         }
+        // 列表换了（浏览新链接 / 进子目录 / 回上级），待执行的延迟点选
+        // 一律取消：不让旧列表的单击在新列表里勾选（见 toggleSelection）。
+        // ShareItem 不是 Equatable，用 id 列表作 onChange 的比较值。
+        .onChange(of: state.tItems.map { $0.id }) { _ in
+            pendingSingleTap?.cancel()
+            pendingSingleTap = nil
+        }
     }
 
     /// 切换一行的勾选
+    /// 只认当前列表里的 fsId：文件夹行的单击是延迟 0.25 秒执行的，
+    /// 其间若已双击进子目录、列表换了，旧的延迟任务不能再往新列表的
+    /// tSelected 里插旧 fsId——否则计数（转存选中 (N)）比画面上打勾
+    /// 的行多（截图里只勾 1 个却显示 3 的根因之一）。
     private func toggleSelection(_ item: ShareItem) {
+        guard state.tItems.contains(where: { $0.fsId == item.fsId }) else { return }
         if state.tSelected.contains(item.fsId) {
             state.tSelected.remove(item.fsId)
         } else {
@@ -217,11 +229,14 @@ struct TransferView: View {
 
     /// 行单击 = 勾选。文件夹延迟 0.25 秒执行，给双击留出取消窗口；
     /// 文件没有双击动作，直接勾选，不引入可感知的延迟。
+    /// 延迟任务执行前再核对两点（见 toggleSelection 注释）：双击是否
+    /// 刚发生过；该行是否还在当前列表里。都满足才勾选。
     private func rowSingleTap(_ item: ShareItem) {
         if item.isDir {
             pendingSingleTap?.cancel()
             let work = DispatchWorkItem {
-                if Date().timeIntervalSince(self.lastDoubleTap) > 0.3 {
+                if Date().timeIntervalSince(self.lastDoubleTap) > 0.3,
+                   self.state.tItems.contains(where: { $0.fsId == item.fsId }) {
                     self.toggleSelection(item)
                 }
             }

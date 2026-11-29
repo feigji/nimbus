@@ -328,16 +328,62 @@ final class Engine {
             xp = x
         }
         var moved = 0
+        var renamed: [String] = []
         for name in names {
             let src = joinPath(BDPAN_ZONE, name)
             do {
-                try xp.moveTo(src, dest)
+                // 目标同名时自动改名（加“ (1)”后缀，照百度网盘客户端的做法），
+                // 不再直接报 errno 12 失败；返回实际落盘名，成功文案按它写。
+                let landed = try xp.moveToUnique(src, dest)
+                if landed != name { renamed.append("\(name) → \(landed)") }
             } catch {
+                // errno 12 的第二种可能：转存落盘时 bdpan 区里根本没有这个
+                // 名字的文件——转存可能因重名在落盘时改了名，或该文件已被
+                // 移走。先在目标目录查：已在目标里就当成功（之前某次归位
+                // 已移过去）；再在 bdpan 区按主名模糊找实际落盘的文件，
+                // 找到就用真名再移一次；都找不到才按原文报错，并说明
+                // 是源文件缺失还是目标冲突。
+                if errString(error).contains("12") {
+                    if let landed = Self.resolveTransferMove(xp: xp, name: name, dest: dest) {
+                        if landed != name { renamed.append("\(name) → \(landed)") }
+                        moved += 1
+                        continue
+                    }
+                }
                 return .failure("转存已完成，但归位「\(name)」失败：\(errString(error))")
             }
             moved += 1
         }
-        return .success("转存成功，\(moved) 个文件已存入 \(dest)")
+        var msg = "转存成功，\(moved) 个文件已存入 \(dest)"
+        if !renamed.isEmpty {
+            msg += "（目标同名已自动改名：\(renamed.joined(separator: "、"))）"
+        }
+        return .success(msg)
+    }
+
+    /// 转存归位 errno 12 的兜底诊断（见 doTransfer）：
+    /// - 目标目录里已有同名文件 → 当作已归位成功，返回该名；
+    /// - bdpan 区没有原名、但有同主名（同名 + 后缀，如“名 (1).rar”）的文件
+    ///   → 用真名移过去（moveToUnique 照常处理目标冲突），返回真名；
+    /// - 都没有 → nil，调用方按原文报错。
+    private static func resolveTransferMove(xp: XpanClient, name: String, dest: String) -> String? {
+        if let destItems = try? xp.list(dest),
+           destItems.contains(where: { $0.name == name }) {
+            return name
+        }
+        guard let zoneItems = try? xp.list(BDPAN_ZONE) else { return nil }
+        if zoneItems.contains(where: { $0.name == name }) { return nil } // 源文件在，原错误另有原因
+        let (stem, ext) = splitNameExt(name)
+        // 只认“主名 (数字)”这种落盘改名形态，不认其他同前缀文件
+        //（如“主名-xxx.rar”可能是另一个文件，不能误移）。
+        let cand = zoneItems.first(where: {
+            let (s, e) = splitNameExt($0.name)
+            guard e == ext, s.hasPrefix(stem + " ("), s.hasSuffix(")") else { return false }
+            let num = s.dropFirst((stem + " (").count).dropLast()
+            return !num.isEmpty && num.allSatisfy { $0.isNumber }
+        })
+        guard let actual = cand else { return nil }
+        return try? xp.moveToUnique(joinPath(BDPAN_ZONE, actual.name), dest)
     }
 
     /// 上传：逐个跑 `bdpan upload <本地路径> <网盘路径>`（skill 文档命令）。
@@ -455,7 +501,7 @@ final class Engine {
         case .xQuota:
             return .xQuota(withXpan { try $0.quota() })
         case .xRename(let path, let newName):
-            return .fileOp("rename", withXpan { try $0.rename(path, newName) }.map { _ in "已重命名" })
+            return .fileOp("rename", withXpan { try $0.rename(path, newName) }.map { _ in "已修改" })
         case .xMove(let path, let dest):
             return .fileOp("move", withXpan { try $0.moveTo(path, dest) }.map { _ in "已移动到 \(dest)" })
         case .xMoveMulti(let paths, let dest):

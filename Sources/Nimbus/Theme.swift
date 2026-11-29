@@ -36,6 +36,12 @@ struct Palette {
         Color(.sRGB, red: r / 255, green: g / 255, blue: b / 255, opacity: a / 255)
     }
 
+    /// 文件选中态（访达风轻量样式，用户要求去掉很粗的蓝色边框）：
+    /// 淡蓝填充（约 10%）+ 1pt 淡蓝描边（约 35%）+ 轻微阴影，
+    /// 不再用 2pt 纯 accent 粗边框。网格与列表两种模式共用。
+    static let selFill = rgba(47, 123, 255, 26)
+    static let selStroke = rgba(47, 123, 255, 90)
+
     static let dark = Palette(
         bgBase: rgba(38, 35, 46),
         glowBlue: rgba(64, 120, 220),

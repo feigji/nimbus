@@ -22,16 +22,38 @@ struct AboutView: View {
                     .font(.system(size: 21, weight: .bold))
                     .foregroundColor(state.pal.text)
                     .padding(.top, 12)
-                Text("版本 0.3.0 · Nimbus for 百度网盘（macOS）")
+                Text("版本 0.3.0 · 百度网盘 macOS 客户端")
                     .font(.system(size: 13))
                     .foregroundColor(state.pal.muted)
                     .padding(.top, 5)
 
+                // 正式产品简介（居中、与 KV 卡同宽 640）：不写口语化文案。
+                Text("Nimbus 是一款面向 macOS 的百度网盘桌面客户端，支持文件浏览与管理、下载与上传、分享链接转存、分享与回收站。应用采用双引擎架构：百度网盘开放平台 API 负责全盘文件操作，bdpan 命令行工具负责登录、转存与分享。本应用仅供个人使用，未上架 App Store。")
+                    .font(.system(size: 13.5))
+                    .foregroundColor(state.pal.muted)
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(4)
+                    .frame(maxWidth: 640)
+                    .padding(.top, 16)
+
                 VStack(spacing: 0) {
-                    KVRow(key: "这是什么", value: "百度网盘的轻量桌面端：浏览、转存、分享、传输，只做网盘的事，做到小巧顺手")
-                    KVRow(key: "发动机", value: "百度官方 bdpan CLI 3.9.0 + 自研全盘 API + pcs-transfer 传输引擎")
                     HStack {
-                        Text("GitHub")
+                        Text("开发者")
+                            .font(.system(size: 13.5))
+                            .foregroundColor(state.pal.muted)
+                        Spacer()
+                        Button {
+                            state.openURL("https://github.com/feigji")
+                        } label: {
+                            Text("feigji")
+                                .font(.system(size: 13.5))
+                                .foregroundColor(state.pal.accent)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.vertical, 9)
+                    HStack {
+                        Text("GitHub 仓库")
                             .font(.system(size: 13.5))
                             .foregroundColor(state.pal.muted)
                         Spacer()
@@ -45,10 +67,15 @@ struct AboutView: View {
                         .buttonStyle(.plain)
                     }
                     .padding(.vertical, 9)
-                    KVRow(key: "出品", value: "念念 × 拜怡晨")
+                    KVRow(key: "技术架构", value: "百度网盘开放平台 API（全盘浏览、管理、传输）与 bdpan 命令行工具（登录、转存、分享）")
+                    KVRow(key: "使用范围", value: "仅供个人使用；未上架 App Store，无需签名")
+                    KVRow(key: "鸣谢与许可", value: "鸣谢百度网盘开放平台与 bdpan；上传、下载分片传输参考 BaiduPCS-Go（Apache License 2.0）与 baidunetgo 的工程实现")
                 }
-                .cardStyle(state.pal, padding: 20)
+                // KV 卡定宽 640 居中（照设计稿 max-width:640px; margin:auto）：
+                // 定宽写在 .cardStyle 前面，否则背景只按内容宽、不撑到 640
+                //（同仪表盘两卡“定尺寸写在 cardStyle 前面”的修法）。
                 .frame(maxWidth: 640)
+                .cardStyle(state.pal, padding: 20)
                 .padding(.top, 22)
             }
             .frame(maxWidth: .infinity)

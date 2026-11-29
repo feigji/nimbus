@@ -12,6 +12,10 @@ struct SettingsView: View {
     @State private var launchAtLogin = false
     @State private var launchMsg = ""
 
+    /// 悬停动画（hoverLift，见 Theme.swift）：行用标题作 id，卡片用分组 id。
+    @State private var hoveredRow: String? = nil
+    @State private var hoveredCard: String? = nil
+
     private var themeSel: Binding<Int> {
         Binding(
             get: {
@@ -128,6 +132,9 @@ struct SettingsView: View {
                     }
                 }
                 .cardStyle(state.pal, padding: 20)
+                .contentShape(Rectangle())
+                .onHover { hoveredCard = $0 ? "prefs" : nil }
+                .hoverLift(hoveredCard == "prefs" && hoveredRow == nil)
                 .onAppear {
                     launchAtLogin = SMAppService.mainApp.status == .enabled
                     downloadDirPath = TransferEngine.defaultDownloadDirectory().path
@@ -190,7 +197,10 @@ struct SettingsView: View {
                     }
                 }
                 .cardStyle(state.pal, padding: 20)
-                .padding(.top, 14)
+                .contentShape(Rectangle())
+                .onHover { hoveredCard = $0 ? "api" : nil }
+                .hoverLift(hoveredCard == "api")
+                .padding(.top, 16)
 
                 // bdpan 账号
                 VStack(alignment: .leading, spacing: 0) {
@@ -223,7 +233,10 @@ struct SettingsView: View {
                     }
                 }
                 .cardStyle(state.pal, padding: 20)
-                .padding(.top, 14)
+                .contentShape(Rectangle())
+                .onHover { hoveredCard = $0 ? "bdpan" : nil }
+                .hoverLift(hoveredCard == "bdpan")
+                .padding(.top, 16)
             }
             .padding(EdgeInsets(top: 22, leading: 24, bottom: 24, trailing: 24))
         }
@@ -287,5 +300,8 @@ struct SettingsView: View {
             control()
         }
         .padding(.vertical, 13)
+        .contentShape(Rectangle())
+        .onHover { hoveredRow = $0 ? title : nil }
+        .hoverLift(hoveredRow == title)
     }
 }

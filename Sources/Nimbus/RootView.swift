@@ -32,12 +32,13 @@ struct RootView: View {
             ModalsOverlay()
         }
         .frame(minWidth: 980, idealWidth: 1180, minHeight: 640, idealHeight: 760)
-        // 窗口圆角：AppDelegate 已设 isOpaque=false + backgroundColor=.clear，
-        // 但内容背景（BackgroundView / 侧边栏）是方形铺满窗口，把系统窗口自带的
-        // 圆角盖住了，看起来像直角。在最外层裁成 12pt 连续圆角，与 macOS 系统
-        // 窗口圆角（约 10pt）对齐。弹窗居中于窗口，最宽 560pt、最小窗口 980×640
-        // 时离四角最近也有约 65pt（含 30pt 阴影），12pt 只裁四角 12pt 区域，
-        // 不会裁到弹窗；窗口阴影由系统画在窗框外，也不受影响。不要改 windowStyle。
+        // 窗口圆角：窗口已是 .hiddenTitleBar（见 NimbusApp.swift），
+        // 没有系统标题栏条可盖圆角；内容背景（BackgroundView / 侧边栏）
+        // 是方形铺满窗口的，在最外层裁成 12pt 连续圆角，与 macOS 系统
+        // 窗口圆角（约 10pt，Clash 界面同款观感）对齐。弹窗居中于窗口，
+        // 最宽 560pt、最小窗口 980×640 时离四角最近也有约 65pt（含 30pt
+        // 阴影），12pt 只裁四角 12pt 区域，不会裁到弹窗；窗口阴影由
+        // 系统画在窗框外，也不受影响。
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .preferredColorScheme(
             state.theme == .dark ? .dark : (state.theme == .light ? .light : nil)
@@ -165,7 +166,11 @@ struct SidebarView: View {
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(state.pal.stroke, lineWidth: 1))
         }
-        .padding(EdgeInsets(top: 18, leading: 14, bottom: 16, trailing: 14))
+        // 顶部留空给系统红绿灯：.hiddenTitleBar 后红绿灯仍由系统画在
+        // 左上角（约 12~24pt 高、12~76pt 宽），内容顶到窗口边缘；
+        // 品牌行顶到 18pt 会压住红绿灯，照设计稿侧边栏的 traffic 行
+        // （设计稿里红绿灯占一行）留 36pt，品牌行落到红绿灯下方。
+        .padding(EdgeInsets(top: 36, leading: 14, bottom: 16, trailing: 14))
         .background(state.pal.sidebar)
         .overlay(Rectangle().fill(state.pal.stroke).frame(width: 1), alignment: .trailing)
     }

@@ -453,17 +453,33 @@ final class XpanClient {
     ///     兜底回退时为 /apps/bdpan/<文件名>）。
     ///   - size: 文件总字节数。
     ///   - blockList: 全部 chunk 的 MD5（hex 小写），按分片顺序。
-    ///   - rtype: 1=上传文件（默认）。
+    ///   - rtype: 1=上传文件（默认）。与 createFile 保持一致（都传 1）。
+    ///     alist/OpenList 的 baidu_netdisk driver.go 里 precreate 用 rtype 3
+    ///     （drivers/baidu_netdisk/driver.go:754），但 3 在百度开放平台文档里
+    ///     的确切含义本次未能核实（pan.baidu.com/union/doc 域名被屏蔽，取不到
+    ///     文档原文）；Nimbus 用 rtype 1 调 precreate 已在真机上成功返回
+    ///     uploadid 与剩余分片列表，不盲目改成未经核实的 3。
+    ///   - contentMD5: 整文件 MD5（hex）；sliceMD5: 前 256KB 的 MD5。
+    ///     照 alist Put 的做法（driver.go:538/761-769）：首次 precreate
+    ///     才带这两个字段，服务端可据此秒传（returnType==2）；31363 恢复轮
+    ///     重新 precreate 时不带（alist 恢复时传 ""，driver.go:681）。
+    ///     两个都为空时不发这两个字段，与旧行为一致。
     /// - Returns: uploadId / returnType / 服务端仍需上传的分片序号。
     ///   returnType==2 为秒传命中。errno 非 0 时 check() 抛 Fail（文案含 errno）。
-    func precreate(path: String, size: UInt64, blockList: [String], rtype: Int = 1) throws -> PrecreateResult {
-        let v = try postForm("/file", [("method", "precreate")], [
+    func precreate(path: String, size: UInt64, blockList: [String], rtype: Int = 1,
+                   contentMD5: String = "", sliceMD5: String = "") throws -> PrecreateResult {
+        var form: [(String, String)] = [
             ("path", path),
             ("size", String(size)),
             ("autoinit", "1"),
             ("block_list", Self.jsonStringArray(blockList)),
             ("rtype", String(rtype)),
-        ])
+        ]
+        if !contentMD5.isEmpty, !sliceMD5.isEmpty {
+            form.append(("content-md5", contentMD5))
+            form.append(("slice-md5", sliceMD5))
+        }
+        let v = try postForm("/file", [("method", "precreate")], form)
         let uploadId = (jval(v, "uploadid") as? String).flatMap { $0.isEmpty ? nil : $0 }
         let returnType = Int(ji64(jval(v, "return_type")))
         var remaining: [Int] = []
@@ -505,10 +521,24 @@ final class XpanClient {
 
     /// 合并分片创建文件：POST /file?method=create。
     /// 0 字节文件走 precreate + 本接口（空 block_list），不调 superfile2。
-    func createFile(path: String, size: UInt64, blockList: [String], rtype: Int = 1) throws {
+    /// - Parameter uploadId: precreate 返回的本次上传会话 id，**必须传**。
+    ///   根因（31363 仍失败）：旧版 create 只发 path/size/block_list/rtype/
+    ///   isdir，根本没传 uploadid；服务端收不到会话 id，就找不到 superfile2
+    ///   按该 uploadid 存下的分片，合并时报 block miss（errno 31363），
+    ///   哪怕分片全部传完、四个诊断数字全部一致。
+    ///   核对（alist/OpenList baidu_netdisk driver.go，Put step.3，约 714 行）：
+    ///   `d.create(path, streamSize, 0, precreateResp.Uploadid, blockListStr,
+    ///   &newFile, mtime, ctime)`——create 的第 4 个参数就是 precreate 返回
+    ///   的 Uploadid；go-bdpan SDK 的 CreateFileReq 也是
+    ///   NewCreateFileReq(path, size, isdir, uploadid, blockList)。
+    ///   阶段续传只重试合并时，传的必须是旧 uploadId（分片是在它名下传的），
+    ///   不能传新 precreate 的 id、也不能不传。
+    ///   rtype 与 precreate 保持一致（都传 1）。
+    func createFile(path: String, uploadId: String, size: UInt64, blockList: [String], rtype: Int = 1) throws {
         _ = try postForm("/file", [("method", "create")], [
             ("path", path),
             ("size", String(size)),
+            ("uploadid", uploadId),
             ("block_list", Self.jsonStringArray(blockList)),
             ("rtype", String(rtype)),
             ("isdir", "0"),
@@ -686,7 +716,44 @@ final class XpanClient {
     }
 
     func moveTo(_ path: String, _ destDir: String) throws {
-        try filemanager("move", [["path": path, "dest": destDir, "newname": baseName(path)]])
+        try moveToAs(path, destDir, baseName(path))
+    }
+
+    /// 带指定目标文件名的 move（filemanager move 的 newname 字段）。
+    /// 用于归位时目标已存在同名文件：调用方先算出不冲突的新名再移。
+    func moveToAs(_ path: String, _ destDir: String, _ newName: String) throws {
+        try filemanager("move", [["path": path, "dest": destDir, "newname": newName]])
+    }
+
+    /// 归位专用：把 src 移到 destDir，同名时自动改名不报错。
+    /// 背景：转存归位报 errno 12——百度 filemanager 的 12 是目标同名冲突
+    /// （同名文件已在目标目录；ondup=newcopy 只对部分操作生效，move 撞名
+    /// 时仍报 12）。修法照百度网盘客户端的做法：目标已存在同名文件时，
+    /// 在扩展名前加“ (1)”/“ (2)”…后缀（`名 (1).rar`、`名 (1)`），直到不冲突
+    /// 再移；返回实际落盘的文件名，调用方按它报成功文案。
+    /// destDir 列表读不到时不猜测，直接原样移（失败原文照常上抛）。
+    /// - Returns: 实际移过去的文件名。
+    func moveToUnique(_ path: String, _ destDir: String) throws -> String {
+        let name = baseName(path)
+        guard let items = try? list(destDir) else {
+            try moveTo(path, destDir)
+            return name
+        }
+        let existing = Set(items.map { $0.name })
+        guard existing.contains(name) else {
+            try moveTo(path, destDir)
+            return name
+        }
+        let (stem, ext) = splitNameExt(name)
+        var i = 1
+        while true {
+            let cand = ext.isEmpty ? "\(stem) (\(i))" : "\(stem) (\(i)).\(ext)"
+            if !existing.contains(cand) {
+                try moveToAs(path, destDir, cand)
+                return cand
+            }
+            i += 1
+        }
     }
 
     func copyTo(_ path: String, _ destDir: String) throws {
