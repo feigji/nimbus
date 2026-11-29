@@ -168,7 +168,10 @@ actor StreamSession {
         self.name = name
         self.totalBytes = totalBytes
         self.chunkSize = StreamCache.chunkSize
-        self.ranges = DownloadTask.chunkRanges(totalBytes: totalBytes, chunkSize: StreamCache.chunkSize)
+        // 先算局部变量：下面的 filter 闭包用它，不碰 self.ranges——
+        // init 末尾 completed 还没赋值时，闭包里引用属性会抓 self，编译不过。
+        let computedRanges = DownloadTask.chunkRanges(totalBytes: totalBytes, chunkSize: StreamCache.chunkSize)
+        self.ranges = computedRanges
         self.token = UUID().uuidString
         self.dlink = dlink
         self.capBytes = capBytes
@@ -185,10 +188,10 @@ actor StreamSession {
         var done = StreamCache.loadState(fsId: fsId, totalBytes: totalBytes) ?? []
         // 状态文件若被外部改坏过，索引可能越界：先筛掉非法索引；
         // 缓存文件若被外部截短过，已完成集合里超出文件实际大小的块不可信，去掉。
-        done = done.filter { $0 >= 0 && $0 < ranges.count }
+        done = done.filter { $0 >= 0 && $0 < computedRanges.count }
         if let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? NSNumber {
             let sz = size.uint64Value
-            done = done.filter { ranges[$0].upperBound <= sz }
+            done = done.filter { computedRanges[$0].upperBound <= sz }
         }
         self.completed = done
     }
