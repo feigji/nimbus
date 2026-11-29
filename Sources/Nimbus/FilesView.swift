@@ -248,8 +248,8 @@ struct GlassActionBar: View {
         HStack(spacing: 8) {
             Text("已选 \(state.selectedEntries().count) 项")
                 .font(.system(size: 13.5, weight: .semibold))
-                .foregroundColor(.white)
-                .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
+                .foregroundColor(state.dark ? .white : state.pal.text)
+                .shadow(color: state.dark ? .black.opacity(0.45) : .clear, radius: 4, y: 1)
                 .padding(.trailing, 4)
             gbDivider
             gbButton("下载", "arrow.down") { state.downloadSelected() }
@@ -269,10 +269,12 @@ struct GlassActionBar: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.85))
+                    .foregroundColor((state.dark ? Color.white : state.pal.text).opacity(0.85))
                     .frame(width: 32, height: 32)
                     .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(Color.white.opacity(closeHovered ? 0.20 : 0.10)))
+                        .fill(state.dark
+                              ? Color.white.opacity(closeHovered ? 0.20 : 0.10)
+                              : Color.black.opacity(closeHovered ? 0.08 : 0.04)))
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -280,30 +282,33 @@ struct GlassActionBar: View {
             .animation(.easeOut(duration: 0.18), value: closeHovered)
         }
         // 液态玻璃材质（照设计稿 .glassbar，旧版只是半透明 NSVisualEffectView）：
-        // 底是 .hudWindow 毛玻璃，上叠一层纵向渐变（白 .13 → .045 → .07，
+        // 深色：底是 .hudWindow 毛玻璃，上叠一层纵向渐变（白 .13 → .045 → .07，
         // 顶亮底暗，玻璃的“透亮”感就靠它）+ 上亮下暗的渐变描边（顶 .42、
-        // 底 .10，照设计稿 border-top/bottom-color）+ 0 18px 42px 的投影。
-        // 圆角照设计稿是 999（胶囊），不是 22；内边距在设计稿 8/20/8/10
-        // 基础上放大一档：12/24/12/14（见本 struct 顶部注释）。
+        // 底 .10，照设计稿 border-top/bottom-color）。圆角照设计稿是 999
+        // （胶囊），不是 22；内边距在设计稿 8/20/8/10 基础上放大一档：
+        // 12/24/12/14（见本 struct 顶部注释）。
         // 浅色主题分支（2026-11-30 用户反馈）：这套配方是按深色底做的，
         // 白渐变 + 白描边 + 白字，浅色底上白贴白，条子几乎看不见。
-        // 浅色时不换浅色条，改成深色玻璃条（底上叠黑 .66 再加一层白
-        // 亮面渐变，白字照旧）——跟 macOS 的 HUD 浮层一个做法，深色
-        // 条子在深浅两种底上都醒目；阴影也略加重。
+        // v0.4.10 先改成深色玻璃条，用户觉得深色突兀；对比页定稿改用
+        // G 方案：全透明玻璃——浅色时不铺任何底色，只靠 ultraThinMaterial
+        // 的模糊 + 一丝白亮面成形（跟窗口顶部红绿灯那条完全透明的风格
+        // 一样），可读性全靠近黑的字（删除仍是红色），描边用更亮的白。
         .padding(EdgeInsets(top: 12, leading: 24, bottom: 12, trailing: 14))
         .background(
             ZStack {
-                GlassBackground()
                 if state.dark {
+                    GlassBackground()
                     LinearGradient(
                         colors: [Color.white.opacity(0.13), Color.white.opacity(0.045),
                                  Color.white.opacity(0.07)],
                         startPoint: .top, endPoint: .bottom)
                 } else {
-                    Color.black.opacity(0.66)
+                    // G 方案：全透明玻璃——不用 .hudWindow（它自带深色底，
+                    // 会把条子染暗），只靠 ultraThinMaterial 的模糊 + 一丝
+                    // 白亮面成形；可读性全靠近黑的字，删除仍是红色。
+                    Color.clear.background(.ultraThinMaterial)
                     LinearGradient(
-                        colors: [Color.white.opacity(0.12), Color.white.opacity(0.03),
-                                 Color.white.opacity(0.06)],
+                        colors: [Color.white.opacity(0.05), Color.white.opacity(0.0)],
                         startPoint: .top, endPoint: .bottom)
                 }
             }
@@ -313,22 +318,25 @@ struct GlassActionBar: View {
             RoundedRectangle(cornerRadius: 999, style: .continuous)
                 .strokeBorder(
                     LinearGradient(
-                        colors: [Color.white.opacity(0.42), Color.white.opacity(0.22),
-                                 Color.white.opacity(0.10)],
+                        colors: state.dark
+                            ? [Color.white.opacity(0.42), Color.white.opacity(0.22),
+                               Color.white.opacity(0.10)]
+                            : [Color.white.opacity(0.65), Color.white.opacity(0.35),
+                               Color.white.opacity(0.20)],
                         startPoint: .top, endPoint: .bottom),
                     lineWidth: 1)
         )
-        .shadow(color: .black.opacity(state.dark ? 0.38 : 0.45),
+        .shadow(color: .black.opacity(state.dark ? 0.38 : 0.20),
                 radius: state.dark ? 21 : 24, y: state.dark ? 9 : 10)
     }
 
     /// 设计稿 .gb-div：1px 宽、24px 高的竖线（设计稿 20px，放大一档），
-    /// 白 .22 + 右侧 1px 黑 .12 阴影。
+    /// 深色白 .22 + 右侧 1px 黑 .12 阴影；浅色改深 .16 + 右侧白 .5 阴影。
     private var gbDivider: some View {
         Rectangle()
-            .fill(Color.white.opacity(0.22))
+            .fill(state.dark ? Color.white.opacity(0.22) : Color.black.opacity(0.16))
             .frame(width: 1, height: 24)
-            .shadow(color: .black.opacity(0.12), radius: 0, x: 1, y: 0)
+            .shadow(color: state.dark ? .black.opacity(0.12) : .white.opacity(0.5), radius: 0, x: 1, y: 0)
             .padding(.horizontal, 10)
     }
 
@@ -339,16 +347,20 @@ struct GlassActionBar: View {
         return Button(action: action) {
             Label(title, systemImage: icon)
                 .font(.system(size: 13.5))
-                .foregroundColor(danger ? Palette.rgba(255, 122, 112) : .white.opacity(0.94))
+                // 浅色 G 方案：字改深色（pal.text），危险操作仍红色（pal.danger）。
+                .foregroundColor(danger
+                                 ? (state.dark ? Palette.rgba(255, 122, 112) : state.pal.danger)
+                                 : (state.dark ? .white.opacity(0.94) : state.pal.text.opacity(0.94)))
                 // 设计稿 .gb-btn 是 7/11，放大一档：10/14。
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .background(RoundedRectangle(cornerRadius: 999, style: .continuous)
                     .fill(hovered
                           // 设计稿 .gb-btn.danger:hover 是 rgba(255,69,58,.18)，
-                          // 不是旧版的 .46；普通悬停白 .14。平时完全透明无背景，
+                          // 不是旧版的 .46；普通悬停深色白 .14、浅色黑 .07。平时完全透明无背景，
                           // 悬停才显示半透明圆角背景（旧版白 0.08 常驻底看着怪）。
-                          ? (danger ? Palette.rgba(255, 69, 58, 46) : Color.white.opacity(0.14))
+                          ? (danger ? Palette.rgba(255, 69, 58, 46)
+                                    : (state.dark ? Color.white.opacity(0.14) : Color.black.opacity(0.07)))
                           : Color.clear))
         }
         .buttonStyle(.plain)
@@ -372,12 +384,12 @@ struct GlassActionBar: View {
                 Text("分享")
             }
             .font(.system(size: 13.5))
-            .foregroundColor(.white.opacity(0.94))
+            .foregroundColor(state.dark ? .white.opacity(0.94) : state.pal.text.opacity(0.94))
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            // 平时完全透明无背景，悬停才显示白 0.14 圆角背景（与 gbButton 一致）。
+            // 平时完全透明无背景，悬停才显示圆角背景（深色白 .14、浅色黑 .07，与 gbButton 一致）。
             .background(RoundedRectangle(cornerRadius: 999, style: .continuous)
-                .fill(hovered ? Color.white.opacity(0.14) : Color.clear))
+                .fill(hovered ? (state.dark ? Color.white.opacity(0.14) : Color.black.opacity(0.07)) : Color.clear))
         }
         .buttonStyle(.plain)
         .onHover { hoveredButton = $0 ? "分享" : nil }
