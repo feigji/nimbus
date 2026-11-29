@@ -103,17 +103,21 @@ struct PerfView: View {
                               mem: String(format: "%.0f MB", state.perfMemMB),
                               cpu: String(format: "%.1f%%", state.perfCPU),
                               calls: "—", uptime: uptimeText, pal: state.pal)
-                    EngineRow(name: "传输引擎", role: "下载任务（进程内官方方式）",
+                    EngineRow(name: "传输引擎", role: "下载任务（进程内）",
                               status: transferRunning ? "运行中" : "空闲待命",
                               mem: "—", cpu: "—",
                               calls: "\(engine.tasks.count) 个任务",
                               uptime: uptimeText, pal: state.pal)
-                    EngineRow(name: "上传引擎", role: "上传任务（进程内官方方式）",
+                    EngineRow(name: "上传引擎", role: "上传任务（进程内）",
                               status: uploadRunning ? "运行中" : "空闲待命",
                               mem: "—", cpu: "—",
-                              calls: "\(uploadEngine.tasks.count) 个任务 · \(uploadActiveCount) 进行中",
+                              // 进行中为 0 时不带 trailing 的“·”，不再显示成“1 个任务 ·…”；
+                              // 文案已缩短（“共 N 个 · M 进行中”），配合加宽的 calls 列完整显示。
+                              calls: uploadActiveCount > 0
+                                ? "共 \(uploadEngine.tasks.count) 个 · \(uploadActiveCount) 进行中"
+                                : "共 \(uploadEngine.tasks.count) 个",
                               uptime: uptimeText, pal: state.pal)
-                    EngineRow(name: "bdpan 引擎", role: "文件浏览、转存与分享（官方 CLI，按需唤起）",
+                    EngineRow(name: "bdpan 引擎", role: "文件浏览、转存与分享",
                               status: state.busy == nil ? "空闲待命" : "运行中",
                               mem: "—", cpu: "—",
                               calls: "\(state.bdCalls) 次", uptime: "—", pal: state.pal)
@@ -164,12 +168,16 @@ private struct EngineRow: View {
     let uptime: String
     let pal: Palette
 
+    // 列宽按最小窗口 980 算过：内容区 980−216（侧边栏）−48（页边距）−40（卡片内边距）
+    // = 676；固定列 100+68+56+48+140+80 = 492，间距 8×6 = 48，角色列剩 136，
+    // 最长的角色文案“文件浏览、转存与分享”（10 字 ≈125pt）能完整显示；
+    // calls 列 140 能放下“共 12 个 · 3 进行中”（≈135pt），不再截成“1 个任务 ·…”。
     var body: some View {
         HStack(spacing: 8) {
             Text(name)
                 .font(.system(size: 13, weight: header ? .semibold : .regular))
                 .foregroundColor(header ? pal.faint : pal.text)
-                .frame(width: 110, alignment: .leading)
+                .frame(width: 100, alignment: .leading)
                 .lineLimit(1)
             Text(role)
                 .font(.system(size: 12.5))
@@ -184,26 +192,26 @@ private struct EngineRow: View {
                     .font(.system(size: 12.5))
                     .foregroundColor(header ? pal.faint : pal.text)
             }
-            .frame(width: 76, alignment: .leading)
+            .frame(width: 68, alignment: .leading)
             Text(mem)
                 .font(.system(size: 12.5))
                 .foregroundColor(header ? pal.faint : pal.text)
-                .frame(width: 64, alignment: .trailing)
+                .frame(width: 56, alignment: .trailing)
                 .monospacedDigit()
             Text(cpu)
                 .font(.system(size: 12.5))
                 .foregroundColor(header ? pal.faint : pal.text)
-                .frame(width: 52, alignment: .trailing)
+                .frame(width: 48, alignment: .trailing)
                 .monospacedDigit()
             Text(calls)
                 .font(.system(size: 12.5))
                 .foregroundColor(header ? pal.faint : pal.text)
-                .frame(width: 76, alignment: .trailing)
+                .frame(width: 140, alignment: .trailing)
                 .lineLimit(1)
             Text(uptime)
                 .font(.system(size: 12.5))
                 .foregroundColor(header ? pal.faint : pal.text)
-                .frame(width: 86, alignment: .trailing)
+                .frame(width: 80, alignment: .trailing)
                 .monospacedDigit()
         }
         .padding(.vertical, 8)

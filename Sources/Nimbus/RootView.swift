@@ -8,16 +8,26 @@ struct RootView: View {
         ZStack {
             BackgroundView(pal: state.pal, dark: state.dark, glass: state.glassLevel)
 
-            switch state.screen {
-            case .checking:
-                CheckingView()
-            case .fatal:
-                FatalView()
-            case .login:
-                LoginView()
-            case .main:
-                MainView()
+            // 进主页面的过渡：登录页淡出 + 主界面淡入上浮（.45s），不要刷一下直接切。
+            // Checking → Login → Main 都走同一套过渡；macOS 13 可用 API，
+            // 只用 .opacity + .offset 的旧 AnyTransition 组合，不用 macOS 14 的新 Transition。
+            Group {
+                switch state.screen {
+                case .checking:
+                    CheckingView()
+                        .transition(.opacity.combined(with: .offset(y: 12)))
+                case .fatal:
+                    FatalView()
+                        .transition(.opacity.combined(with: .offset(y: 12)))
+                case .login:
+                    LoginView()
+                        .transition(.opacity.combined(with: .offset(y: 12)))
+                case .main:
+                    MainView()
+                        .transition(.opacity.combined(with: .offset(y: 12)))
+                }
             }
+            .animation(.easeOut(duration: 0.45), value: state.screen)
 
             ModalsOverlay()
         }
@@ -451,84 +461,105 @@ struct FatalView: View {
     }
 }
 
+/// 苹果风格的简洁登录页：logo + 一行副标题 + 居中胶囊大按钮。
+/// 大段安全须知卡片和“我已阅读”勾选框已删掉——视觉重心不再是一段文字；
+/// 底部只留一行小字灰色说明，“安全须知”四个字可点，点开弹窗看全文，
+/// 不阻断登录流程。NOTICE_SUMMARY 文本仍在 AppState.swift 里，只是不铺在页上。
 struct LoginView: View {
     @EnvironmentObject var state: AppState
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(LinearGradient(
-                            colors: [Palette.rgba(74, 144, 255), Palette.rgba(37, 99, 235)],
-                            startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .frame(width: 58, height: 58)
-                    Image(systemName: "cloud.fill")
-                        .font(.system(size: 28))
-                        .foregroundColor(.white)
-                }
-                .padding(.top, 56)
-                Text("Nimbus")
-                    .font(.system(size: 24, weight: .bold))
-                    .foregroundColor(state.pal.text)
-                    .padding(.top, 10)
-                Text("登录你的百度网盘后，即可转存、分享与管理文件。")
-                    .font(.system(size: 14))
-                    .foregroundColor(state.pal.muted)
-                    .padding(.top, 4)
+        VStack(spacing: 0) {
+            Spacer()
 
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(NOTICE_SUMMARY)
-                        .font(.system(size: 13.5))
-                        .foregroundColor(state.pal.text)
-                        .lineSpacing(4)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .cardStyle(state.pal)
-                    Toggle("我已阅读并同意安全须知", isOn: $state.noticeChecked)
-                        .toggleStyle(.checkbox)
-                        .font(.system(size: 14))
-                        .foregroundColor(state.pal.text)
-                        .padding(.top, 14)
-
-                    HStack(spacing: 12) {
-                        PrimaryButton(title: "打开授权页面",
-                                      enabled: state.noticeChecked && state.busy == nil) {
-                            state.setConfirmed()
-                            state.send(.loginScript, "正在获取授权链接")
-                        }
-                        if state.authURL != nil {
-                            PrimaryButton(title: "我已授权，完成登录", enabled: state.busy == nil) {
-                                state.send(.loginScript, "正在领取授权")
-                            }
-                            GhostButton(title: "重新打开授权页面") {
-                                if let u = state.authURL { state.openURL(u) }
-                            }
-                        }
-                    }
-                    .padding(.top, 14)
-
-                    if let label = state.busy {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text(label)
-                                .font(.system(size: 13))
-                                .foregroundColor(state.pal.muted)
-                        }
-                        .padding(.top, 12)
-                    }
-                    if !state.loginMsg.isEmpty {
-                        Text(state.loginMsg)
-                            .font(.system(size: 13.5))
-                            .foregroundColor(state.pal.gold)
-                            .padding(.top, 12)
-                    }
-                }
-                .frame(maxWidth: 600)
-                .padding(.top, 18)
-                .padding(.bottom, 40)
+            ZStack {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(LinearGradient(
+                        colors: [Palette.rgba(74, 144, 255), Palette.rgba(37, 99, 235)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: 58, height: 58)
+                    .shadow(color: Palette.rgba(37, 99, 235).opacity(0.45), radius: 16, y: 6)
+                Image(systemName: "cloud.fill")
+                    .font(.system(size: 28))
+                    .foregroundColor(.white)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 24)
+            Text("Nimbus")
+                .font(.system(size: 24, weight: .bold))
+                .foregroundColor(state.pal.text)
+                .padding(.top, 12)
+            Text("登录你的百度网盘后，即可转存、分享与管理文件。")
+                .font(.system(size: 14))
+                .foregroundColor(state.pal.muted)
+                .padding(.top, 4)
+
+            // 主按钮默认可用、居中，不再被勾选框置灰。
+            PrimaryButton(title: "打开授权页面", enabled: state.busy == nil) {
+                state.setConfirmed()
+                state.send(.loginScript, "正在获取授权链接")
+            }
+            .padding(.top, 28)
+
+            // 轮询中：稳定的等待行（不用 busy 标签，busy 每 3 秒一闪一灭会抖）。
+            if state.authPollActive {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("已打开授权页面，正在等待你在浏览器中完成授权…")
+                        .font(.system(size: 13))
+                        .foregroundColor(state.pal.muted)
+                }
+                .padding(.top, 14)
+            } else if let label = state.busy {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(label)
+                        .font(.system(size: 13))
+                        .foregroundColor(state.pal.muted)
+                }
+                .padding(.top, 14)
+            }
+
+            // 手动兜底：浏览器授权后一般由轮询自动识别；轮询超时或没识别到时，
+            // 用这个次要按钮手动确认。“重新打开”会重开浏览器并重启 5 分钟轮询。
+            if state.authURL != nil {
+                HStack(spacing: 12) {
+                    GhostButton(title: "我已授权") {
+                        state.stopAuthPoll()
+                        state.sendForce(.loginScript, "正在领取授权")
+                    }
+                    GhostButton(title: "重新打开授权页面") {
+                        if let u = state.authURL {
+                            state.openURL(u)
+                            state.startAuthPoll()
+                        }
+                    }
+                }
+                .padding(.top, 14)
+            }
+
+            if !state.loginMsg.isEmpty {
+                Text(state.loginMsg)
+                    .font(.system(size: 13.5))
+                    .foregroundColor(state.pal.gold)
+                    .padding(.top, 12)
+            }
+
+            Spacer()
+
+            // 底部一行小字灰色说明；“安全须知”可点开弹窗看全文。
+            HStack(spacing: 0) {
+                Text("登录即表示你同意")
+                    .foregroundColor(state.pal.muted)
+                Button("安全须知") {
+                    state.noticeOpen = true
+                }
+                .buttonStyle(.plain)
+                .foregroundColor(state.pal.accent)
+                .underline()
+            }
+            .font(.system(size: 12.5))
+            .padding(.bottom, 28)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, 24)
     }
 }

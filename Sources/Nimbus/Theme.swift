@@ -349,6 +349,14 @@ struct PageTitle: View {
     /// 设计稿里只有转存页有副标题，其余页只有标题；sub 为空时不渲染副标题行。
     let sub: String = ""
 
+    /// 显式 init：带 @EnvironmentObject 的 struct，合成 memberwise init 实测只提供
+    /// title:（其余调用点只传 title: 能编，传 sub: 时 CI 报 "extra argument
+    /// 'sub' in call"），故显式声明；转存页副标题（设计稿里有）得以保留。
+    init(title: String, sub: String = "") {
+        self.title = title
+        self.sub = sub
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)

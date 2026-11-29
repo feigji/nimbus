@@ -64,9 +64,16 @@ final class AppState: ObservableObject {
     @Published var hasToken = false
 
     // 登录页
-    @Published var noticeChecked = false
+    /// 安全须知弹窗是否打开（登录页底部小字“安全须知”点开看全文，不阻断登录）。
+    @Published var noticeOpen = false
     @Published var authURL: String? = nil
     @Published var loginMsg = ""
+    /// 授权轮询是否在跑：打开浏览器后每 3 秒 whoami 一次，最多 5 分钟。
+    /// LoginView 据此显示稳定的“正在等待授权…”行，不被 busy 标签闪烁打扰。
+    var authPollActive = false
+    /// 轮询代次：start/stop 时 +1，旧循环下一次醒来发现代次变了就退出，
+    /// 保证同一时间最多一个轮询循环在跑。
+    private var authPollGeneration = 0
 
     @Published var page: Page = .dash
     @Published var activity: [(text: String, when: String)] = []
@@ -297,7 +304,9 @@ final class AppState: ObservableObject {
 
     /// 进程内采样：Mach task_info，一次调用同时取累计 CPU 秒数与常驻内存。
     /// 失败（正常情况下不会）返回 nil，调用方跳过本次采样、保留上次显示值。
-    private static func sampleProcessUsage() -> (cpuTotal: Double, rssBytes: UInt64)? {
+    /// nonisolated：纯 Mach 系统调用，不碰任何 actor 状态；调用方是 Timer
+    /// 闭包（同步 nonisolated 上下文），否则 Swift 6 语言模式下报错。
+    nonisolated private static func sampleProcessUsage() -> (cpuTotal: Double, rssBytes: UInt64)? {
         var info = task_basic_info_data_t()
         var count = mach_msg_type_number_t(
             MemoryLayout<task_basic_info_data_t>.size / MemoryLayout<integer_t>.size)
@@ -387,6 +396,8 @@ final class AppState: ObservableObject {
                 let authed = jstr(v, "authenticated") == "true" || jbool(jval(v, "authenticated"))
                 whoami = v
                 if authed {
+                    // 已认证：停掉授权轮询（若在跑），自动进主界面。
+                    stopAuthPoll()
                     let first = screen != .main
                     screen = .main
                     loginMsg = ""
@@ -402,7 +413,11 @@ final class AppState: ObservableObject {
                 }
             case .failure(let e):
                 if screen == .checking { screen = .login }
-                loginMsg = "检查登录状态失败：\(e)"
+                // 轮询中不刷失败文案：还没授权时 whoami 本来就可能失败，
+                // 每 3 秒弹一次错误会刷屏；只在非轮询时提示。
+                if !authPollActive {
+                    loginMsg = "检查登录状态失败：\(e)"
+                }
             }
         case .quotaBd(let r):
             switch r {
@@ -444,6 +459,7 @@ final class AppState: ObservableObject {
                 lastXQuotaError = nil
                 logoutArmed = false
                 authURL = nil
+                stopAuthPoll()
                 screen = .checking
                 armCheckingTimeout()
                 send(.whoami, "正在检查登录状态")
@@ -698,13 +714,50 @@ final class AppState: ObservableObject {
         if let url = jptr(v, "/data/auth_url") as? String, !url.isEmpty {
             authURL = url
             openURL(url)
-            loginMsg = "已打开授权页面，请在浏览器中完成授权，然后点下方「我已授权，完成登录」。"
+            loginMsg = "已打开授权页面，请在浏览器中完成授权，完成后将自动进入。"
+            // 浏览器授权成功后自动识别：开始轮询 whoami，不再等用户手动点确认。
+            startAuthPoll()
             return
         }
         let msg = (jptr(v, "/data/message") as? String)
             ?? (jval(v, "error") as? String)
             ?? "尚未完成授权，请在浏览器授权后重试。"
         loginMsg = msg
+    }
+
+    /// 授权轮询：打开浏览器后每 3 秒 whoami 一次，最多 5 分钟（100 次）。
+    /// 轮询用 sendForce（绕过 send 的 busy 守卫），但每次发之前先看 busy：
+    /// 上一次 whoami 还没跑完就跳过这轮，不在串行引擎队列里积压请求。
+    /// 轮到 whoami 成功且已认证时，handle 会停掉轮询并切到主界面；
+    /// 5 分钟仍未认证则停掉并提示手动确认。旧循环靠代次退出，不会重叠。
+    func startAuthPoll() {
+        authPollGeneration += 1
+        let gen = authPollGeneration
+        authPollActive = true
+        Task { @MainActor [weak self] in
+            for _ in 0..<100 {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard let self = self, self.authPollGeneration == gen else { return }
+                guard self.screen == .login, self.authURL != nil else {
+                    self.authPollActive = false
+                    return
+                }
+                if self.busy == nil {
+                    self.sendForce(.whoami, "正在检测授权状态")
+                }
+            }
+            guard let self = self, self.authPollGeneration == gen else { return }
+            self.authPollActive = false
+            if self.screen == .login {
+                self.loginMsg = "未检测到授权，可重新打开授权页面或点「我已授权」手动确认。"
+            }
+        }
+    }
+
+    /// 停掉授权轮询（认证成功、退出登录、手动确认时调；代次 +1 让旧循环退出）。
+    func stopAuthPoll() {
+        authPollGeneration += 1
+        authPollActive = false
     }
 
     func openURL(_ s: String) {

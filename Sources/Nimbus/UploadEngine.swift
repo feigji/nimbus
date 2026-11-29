@@ -700,13 +700,15 @@ struct UploadRunner: @unchecked Sendable {
 @MainActor
 final class UploadEngine: ObservableObject {
     /// 默认：单文件 4 并发分片。
-    static let defaultParallelism = 4
+    /// nonisolated：纯常量（Int/String），供 start(...) 默认参数引用；
+    /// 否则 Swift 6 语言模式下报错（现为 warning）。
+    nonisolated static let defaultParallelism = 4
     /// 默认：同时 2 个文件。
-    static let defaultMaxConcurrentFiles = 2
+    nonisolated static let defaultMaxConcurrentFiles = 2
     /// 默认分片 4MB。
-    static let defaultChunkSize = 4 * 1024 * 1024
-    static let uploadParallelismDefaultsKey = "uploadParallelism"
-    static let uploadChunkSizeDefaultsKey = "uploadChunkSizeMB"
+    nonisolated static let defaultChunkSize = 4 * 1024 * 1024
+    nonisolated static let uploadParallelismDefaultsKey = "uploadParallelism"
+    nonisolated static let uploadChunkSizeDefaultsKey = "uploadChunkSizeMB"
 
     @Published private(set) var tasks: [DownloadTask] = []
 

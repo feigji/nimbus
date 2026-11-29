@@ -163,6 +163,12 @@ func shiftHeld() -> Bool {
 /// 走原来的 getContent 流程（contentModal.open + send(.getContent)）；
 /// 其余单选文件走全盘 readContentFullDisk（AppState 上的方法，另一组加，
 /// 它自己弹 contentModal 并填文本，这里不再重复开弹窗）。
+/// @MainActor：函数内读写 state.contentModal、调 state.send / readContentFullDisk，
+/// 三者都是 @MainActor AppState 的成员；自由函数默认 nonisolated，CI 报
+/// "main actor-isolated property/method can not be mutated/called from a
+/// nonisolated context"。调用点都在 View 的 Button 动作里（已是 MainActor
+/// 上下文），加标注不改行为、不用改调用点。
+@MainActor
 func readContent(entry: FileEntry, state: AppState) {
     guard !entry.isDir else { return }
     if entry.path.hasPrefix("/apps/bdpan/") && !entry.fsid.isEmpty {

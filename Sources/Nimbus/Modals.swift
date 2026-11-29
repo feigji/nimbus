@@ -7,7 +7,7 @@ struct ModalsOverlay: View {
 
     private var anyOpen: Bool {
         state.shareModal.open || state.picker.open || state.contentModal.open
-            || state.newFolderOpen || state.detailModal.open
+            || state.newFolderOpen || state.detailModal.open || state.noticeOpen
     }
 
     var body: some View {
@@ -39,6 +39,10 @@ struct ModalsOverlay: View {
                     DetailModalView()
                         .transition(.opacity.combined(with: .offset(y: -14)))
                 }
+                if state.noticeOpen {
+                    NoticeModalView()
+                        .transition(.opacity.combined(with: .offset(y: -14)))
+                }
             }
         }
         .animation(.easeOut(duration: 0.2), value: state.shareModal.open)
@@ -46,10 +50,13 @@ struct ModalsOverlay: View {
         .animation(.easeOut(duration: 0.2), value: state.contentModal.open)
         .animation(.easeOut(duration: 0.2), value: state.newFolderOpen)
         .animation(.easeOut(duration: 0.2), value: state.detailModal.open)
+        .animation(.easeOut(duration: 0.2), value: state.noticeOpen)
     }
 
     private func closeTop() {
-        if state.detailModal.open {
+        if state.noticeOpen {
+            state.noticeOpen = false
+        } else if state.detailModal.open {
             state.detailModal.open = false
         } else if state.newFolderOpen {
             state.newFolderOpen = false
@@ -459,6 +466,35 @@ struct ContentModalView: View {
                 }
                 .padding(.top, 14)
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 安全须知弹窗（登录页底部小字“安全须知”点开看全文，不阻断登录流程）
+// ---------------------------------------------------------------------------
+
+struct NoticeModalView: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        ModalCard(width: 480) {
+            ModalHeader(title: "安全须知") {
+                state.noticeOpen = false
+            }
+            Text(NOTICE_SUMMARY)
+                .font(.system(size: 14))
+                .foregroundColor(state.pal.text)
+                .lineSpacing(4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 12)
+            HStack {
+                Spacer()
+                PrimaryButton(title: "知道了") {
+                    state.noticeOpen = false
+                }
+            }
+            .padding(.top, 16)
         }
     }
 }

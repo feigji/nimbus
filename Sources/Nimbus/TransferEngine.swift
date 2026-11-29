@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import AppKit
 import Combine
 
@@ -339,7 +340,7 @@ actor ChunkWriter {
     func write(_ data: Data, at offset: UInt64) throws {
         guard let handle else { throw Fail("目标文件未打开") }
         try handle.seek(toOffset: offset)
-        try handle.write(data)
+        handle.write(data)
     }
 
     func close() {
@@ -562,10 +563,12 @@ struct DownloadRunner: @unchecked Sendable {
 @MainActor
 final class TransferEngine: ObservableObject {
     /// SVIP 默认：单文件 12 并发。
-    static let defaultParallelism = 12
+    /// nonisolated：纯常量（Int/String），供 nonisolated 的 DownloadTask.init /
+    /// start(...) 默认参数引用；否则 Swift 6 语言模式下报错（现为 warning）。
+    nonisolated static let defaultParallelism = 12
     /// SVIP 默认：同时 1 个文件。
-    static let defaultMaxConcurrentFiles = 1
-    static let downloadDirDefaultsKey = "downloadDir"
+    nonisolated static let defaultMaxConcurrentFiles = 1
+    nonisolated static let downloadDirDefaultsKey = "downloadDir"
 
     @Published private(set) var tasks: [DownloadTask] = []
 
@@ -684,7 +687,10 @@ final class TransferEngine: ObservableObject {
     /// 预览正文解码链：UTF-8 → GB18030（GBK）→ latin1。
     /// 截断可能切在多字节字符中间：UTF-8 失败时去掉末尾最多 3 字节再试。
     /// latin1 对任意字节都能解码，所以二进制必须由调用方的 NUL 嗅探先拦。
-    private static func decodePreviewText(_ data: Data) -> String? {
+    /// nonisolated：纯文本解码，不碰任何 actor 状态；调用方 fetchTextPreview
+    /// 是 nonisolated，CI 曾报 "main actor-isolated static method
+    /// 'decodePreviewText' cannot be called from outside of the actor"。
+    nonisolated private static func decodePreviewText(_ data: Data) -> String? {
         if let text = String(data: data, encoding: .utf8) { return text }
         for drop in 1...3 where data.count > drop {
             if let text = String(data: data.prefix(data.count - drop), encoding: .utf8) {
@@ -692,9 +698,11 @@ final class TransferEngine: ObservableObject {
             }
         }
         // GB18030 的 NSStringEncoding：CFStringConvertEncodingToNSStringEncoding
-        // (kCFStringEncodingGB_18030_2000)，即 0x80000632。
+        // (0x0632 = kCFStringEncodingGB_18030_2000；该常量在 CFStringEncodingExt.h，
+        // Foundation 未导出，CI 报 "cannot find 'kCFStringEncodingGB_18030_2000'
+        // in scope"，改传原始值；转换结果即 0x80000632)。
         let gb18030 = String.Encoding(rawValue:
-            CFStringConvertEncodingToNSStringEncoding(kCFStringEncodingGB_18030_2000))
+            CFStringConvertEncodingToNSStringEncoding(0x0632))
         if let text = String(data: data, encoding: gb18030) { return text }
         return String(data: data, encoding: .isoLatin1)
     }
