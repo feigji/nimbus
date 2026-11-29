@@ -22,12 +22,11 @@ struct SettingsView: View {
                 switch state.theme {
                 case .dark: return 0
                 case .light: return 1
-                case .system: return 2
-                case .transparent: return 3
+                case .transparent: return 2
                 }
             },
             set: { i in
-                state.theme = [.dark, .light, .system, .transparent][i]
+                state.theme = [.dark, .light, .transparent][i]
                 state.saveSettings()
             }
         )
@@ -63,8 +62,8 @@ struct SettingsView: View {
 
                 // 界面与偏好
                 VStack(spacing: 0) {
-                    settingRow(title: "界面风格", desc: "深色透明 / 浅色 / 跟随系统 / 透明（整窗看桌面）") {
-                        SegControl(labels: ["深色透明", "浅色", "跟随系统", "透明"], selection: themeSel)
+                    settingRow(title: "界面风格", desc: "深色 / 浅色 / 透明（整窗一块玻璃，看桌面）") {
+                        SegControl(labels: ["深色", "浅色", "透明"], selection: themeSel)
                     }
                     Divider().opacity(0.4)
                     settingRow(title: "默认分享有效期", desc: "生成分享链接时默认使用") {

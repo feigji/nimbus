@@ -53,7 +53,6 @@ final class AppState: ObservableObject {
         switch theme {
         case .dark: return true
         case .light: return false
-        case .system: return systemDark
         // 透明主题跟随系统定深浅（字是白是黑看系统），透不透看调色板：
         // 桌面壁纸深浅不定，跟系统走最不容易把字淹没。
         case .transparent: return systemDark
@@ -275,8 +274,8 @@ final class AppState: ObservableObject {
               let v = try? JSONSerialization.jsonObject(with: data) else { return }
         switch jval(v, "theme") as? String {
         case "light": theme = .light
-        case "system": theme = .system
         case "transparent": theme = .transparent
+        // "system" 是已去掉的旧选项，老 settings.json 里有它时回落到深色。
         default: break
         }
         if let p = jnum(jval(v, "period"))?.int64Value, [Int64(0), 1, 7, 30].contains(p) {
@@ -299,7 +298,6 @@ final class AppState: ObservableObject {
         switch theme {
         case .dark: t = "dark"
         case .light: t = "light"
-        case .system: t = "system"
         case .transparent: t = "transparent"
         }
         let v: [String: Any] = ["theme": t, "period": NSNumber(value: defaultPeriod),

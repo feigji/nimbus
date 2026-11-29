@@ -32,7 +32,10 @@ enum Screen: Equatable {
 }
 
 enum ThemeSel: Equatable {
-    case dark, light, system, transparent
+    // 2026-11-30 用户要求去掉“跟随系统”：只剩深色 / 浅色 / 透明。
+    // 透明主题的字是白是黑仍跟系统（AppState.dark 用 systemDark），
+    // 只是设置里不再提供“跟随系统”这个独立选项。
+    case dark, light, transparent
 }
 
 /// 列表类任务的结果去向：文件页主列表，或文件夹选择弹窗
