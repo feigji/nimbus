@@ -55,6 +55,47 @@ struct SettingsView: View {
         )
     }
 
+    /// 下载并发（2/4/8/12/16，默认 4），SegControl 用下标 Binding。
+    private var downloadParallelismSel: Binding<Int> {
+        let opts = [2, 4, 8, 12, 16]
+        return Binding(
+            get: { opts.firstIndex(of: state.downloadParallelism) ?? 1 },
+            set: { i in
+                state.downloadParallelism = opts[i]
+                state.saveSettings()
+            }
+        )
+    }
+
+    /// 下载分片大小（1/2/4/8 MB，默认 4 MB，大文件用），SegControl 用下标 Binding。
+    private var downloadChunkSizeSel: Binding<Int> {
+        let opts = [1, 2, 4, 8]
+        return Binding(
+            get: { opts.firstIndex(of: state.downloadChunkSizeMB) ?? 2 },
+            set: { i in
+                state.downloadChunkSizeMB = opts[i]
+                state.saveSettings()
+            }
+        )
+    }
+
+    /// 播放缓存上限（1/2/4 GB，默认 2 GB），SegControl 用下标 Binding；
+    /// 改完同步给播放管理器（新会话按新上限建）和设置文件。
+    private var streamCacheCapSel: Binding<Int> {
+        let opts = [1, 2, 4]
+        return Binding(
+            get: { opts.firstIndex(of: state.streamCacheCapGB) ?? 1 },
+            set: { i in
+                state.streamCacheCapGB = opts[i]
+                state.streamPlayer.cacheCapBytes = UInt64(opts[i]) * 1024 * 1024 * 1024
+                state.saveSettings()
+            }
+        )
+    }
+
+    /// 当前播放缓存大小（设置页“播放缓存”行显示；进页与清理后刷新）。
+    @State private var streamCacheSize: UInt64 = 0
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -99,6 +140,23 @@ struct SettingsView: View {
                         SegControl(labels: ["4 MB", "8 MB", "16 MB", "32 MB"], selection: chunkSizeSel)
                     }
                     Divider().opacity(0.4)
+                    settingRow(title: "下载并发", desc: "默认 4（实测：并发再多速度反而下降）") {
+                        SegControl(labels: ["2", "4", "8", "12", "16"], selection: downloadParallelismSel)
+                    }
+                    Divider().opacity(0.4)
+                    settingRow(title: "下载分片大小", desc: "默认 4 MB（大文件用）") {
+                        SegControl(labels: ["1 MB", "2 MB", "4 MB", "8 MB"], selection: downloadChunkSizeSel)
+                    }
+                    Divider().opacity(0.4)
+                    settingRow(title: "播放缓存", desc: "当前 \(fmtSize(streamCacheSize)) · 上限 \(state.streamCacheCapGB) GB") {
+                        HStack(spacing: 10) {
+                            SegControl(labels: ["1 GB", "2 GB", "4 GB"], selection: streamCacheCapSel)
+                            GhostButton(title: "清除") {
+                                clearStreamCache()
+                            }
+                        }
+                    }
+                    Divider().opacity(0.4)
                     settingRow(title: "数据目录",
                                desc: "\(LocalStore.appSupportDir().path) · 当前 \(fmtSize(state.dataSize))") {
                         HStack(spacing: 10) {
@@ -139,6 +197,7 @@ struct SettingsView: View {
                     launchAtLogin = SMAppService.mainApp.status == .enabled
                     downloadDirPath = TransferEngine.defaultDownloadDirectory().path
                     state.dataSize = LocalStore.dataSize()
+                    streamCacheSize = LocalStore.streamCacheSize()
                 }
 
                 // 全盘 API 授权：横向长条样式（通栏、收矮、标题+状态+按钮
@@ -242,6 +301,15 @@ struct SettingsView: View {
             // 各页整体往上提：内容区顶部内边距 22→10（左右 24、下边 24 不变）。
             .padding(EdgeInsets(top: 10, leading: 24, bottom: 24, trailing: 24))
         }
+    }
+
+    /// 清理播放缓存：删 StreamCache/ 下全部缓存文件（正在播的不删，
+    /// 播完重开还能走缓存秒开）。不删 token.txt、不删 settings.json。
+    private func clearStreamCache() {
+        let playing = Set(state.streamPlayer.playing.map { $0.fsId })
+        StreamCache.clearAll(except: playing)
+        streamCacheSize = LocalStore.streamCacheSize()
+        state.dataSize = LocalStore.dataSize()
     }
 
     /// 清理缓存与日志：清 Cache/ 与 Logs/ 的全部内容，再删已完成任务

@@ -290,6 +290,11 @@ struct GlassActionBar: View {
             gbDivider
             gbButton("下载", "arrow.down") { state.downloadSelected() }
             gbShareButton()
+            // 用 IINA 播放（流媒体一期）：只在单选一个视频文件时出现。
+            if single, let e = state.selectedEntry(),
+               classify(name: e.name, category: e.category, isDir: false) == 1 {
+                gbButton("IINA", "play.fill") { state.playInIINA(entry: e) }
+            }
             gbButton("移动", "arrow.up.arrow.down") { state.openPickerForMove() }
             // 设计稿玻璃条只有 7 个按钮（下载/分享/移动/复制/重命名/详情/删除），
             // 没有“正文”；用户要求操作条再去掉“复制”与“正文”——两者只在
@@ -479,6 +484,14 @@ struct RowContextMenu: View {
         // 操作条上的分享按钮仍用 ShareIconView（普通 SwiftUI 视图，能正常画）。
         Button { selectThen { openShare() } } label: {
             Label("分享", systemImage: "square.and.arrow.up")
+        }
+        // 用 IINA 播放（流媒体一期）：只对视频文件显示；菜单项必须用
+        // 真正的 SF Symbol Label（原生菜单画不出自定义 Path 图标，
+        // 分享图标就是这么空掉的），所以这里用 play.fill，不用自画图标。
+        if classify(name: entry.name, category: entry.category, isDir: entry.isDir) == 1 {
+            Button { selectThen { state.playInIINA(entry: entry) } } label: {
+                Label("IINA", systemImage: "play.fill")
+            }
         }
         Button { selectThen { state.openPickerForMove() } } label: {
             Label("移动", systemImage: "arrow.up.arrow.down")

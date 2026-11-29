@@ -13,9 +13,13 @@ import Combine
 // 把 tasks 绑定到传输页任务卡（文件名/大小/速度/剩余时间/百分比/暂停/取消）。
 //
 // 约定（与任务书一致）：
-// - 分块：>=15MB 用 4MB；10–15MB 用 1MB；5–10MB 用 512KB；<5MB 用 256KB。
+// - 分块：>=15MB 用设置里的下载分片大小（1/2/4/8MB，默认 4MB）；
+//   10–15MB 用 1MB；5–10MB 用 512KB；<5MB 用 256KB。
 // - 动态块队列：worker 空闲即领下一块，不均分。
-// - SVIP 默认：单文件 12 并发，同时 1 个文件（maxConcurrentFiles）。
+// - 下载默认：单文件 4 并发，同时 1 个文件（maxConcurrentFiles）。
+//   实测（2026-11-30）：CloudDrive 4 并发与 Nimbus 12 并发速度相同，
+//   并发再多速度反而下降（管子已被占满，多路只剩开销和互相挤占），
+//   所以默认改保守值 4，用户可在设置里改（2/4/8/12/16，最高 16）。
 // - 失败：每块最多 3 次尝试，第 2/3 次先重新调 filemetas 换链再试。
 // - 断点：~/Library/Application Support/Nimbus/Transfers/DownloadStates/
 //   下的 <SHA256(目标绝对路径)前16位>.json，存已完成块索引、totalBytes、
@@ -83,25 +87,29 @@ struct DownloadTask: Identifiable, Equatable, Sendable {
 
     init(id: UUID = UUID(), name: String, remotePath: String, fsId: Int64,
          totalBytes: UInt64, saveURL: URL? = nil,
-         parallelism: Int = TransferEngine.defaultParallelism) {
+         parallelism: Int = TransferEngine.defaultParallelism,
+         largeChunkSize: Int = TransferEngine.defaultLargeChunkSize) {
         self.id = id
         self.name = name
         self.remotePath = remotePath
         self.fsId = fsId
         self.totalBytes = totalBytes
         self.saveURL = saveURL
-        self.chunkSize = Self.chunkSize(for: totalBytes)
+        self.chunkSize = Self.chunkSize(for: totalBytes, largeChunkSize: largeChunkSize)
         self.parallelism = max(1, parallelism)
     }
 
     // -- 分块规则（任务书） --
-    static func chunkSize(for totalBytes: UInt64) -> Int {
+    /// 大文件（>=15MB）分片用设置里的下载分片大小（默认 4MB）；
+    /// 其余仍按文件大小分档。
+    static func chunkSize(for totalBytes: UInt64,
+                          largeChunkSize: Int = TransferEngine.defaultLargeChunkSize) -> Int {
         let mb: UInt64 = 1024 * 1024
         switch totalBytes {
         case 0..<5 * mb: return 256 * 1024
         case 5 * mb..<10 * mb: return 512 * 1024
         case 10 * mb..<15 * mb: return 1024 * 1024
-        default: return 4 * 1024 * 1024
+        default: return max(1 * 1024 * 1024, largeChunkSize)
         }
     }
 
@@ -562,10 +570,13 @@ struct DownloadRunner: @unchecked Sendable {
 
 @MainActor
 final class TransferEngine: ObservableObject {
-    /// SVIP 默认：单文件 12 并发。
+    /// 下载默认：单文件 4 并发（实测 4 与 12 速度相同，再多反而慢；
+    /// 用户可在设置里改 2/4/8/12/16）。
     /// nonisolated：纯常量（Int/String），供 nonisolated 的 DownloadTask.init /
     /// start(...) 默认参数引用；否则 Swift 6 语言模式下报错（现为 warning）。
-    nonisolated static let defaultParallelism = 12
+    nonisolated static let defaultParallelism = 4
+    /// 下载默认：大文件分片 4MB（设置里可改 1/2/4/8MB）。
+    nonisolated static let defaultLargeChunkSize = 4 * 1024 * 1024
     /// SVIP 默认：同时 1 个文件。
     nonisolated static let defaultMaxConcurrentFiles = 1
     nonisolated static let downloadDirDefaultsKey = "downloadDir"
@@ -780,7 +791,8 @@ final class TransferEngine: ObservableObject {
     /// 直接返回已有任务的 id。
     @discardableResult
     func start(name: String, remotePath: String, fsId: Int64, totalBytes: UInt64,
-               saveURL: URL? = nil, parallelism: Int = TransferEngine.defaultParallelism) -> UUID {
+               saveURL: URL? = nil, parallelism: Int = TransferEngine.defaultParallelism,
+               largeChunkSize: Int = TransferEngine.defaultLargeChunkSize) -> UUID {
         let dest = saveURL ?? Self.defaultDownloadDirectory().appendingPathComponent(name)
         if let existing = tasks.first(where: {
             $0.fsId == fsId && $0.saveURL == dest
@@ -789,7 +801,8 @@ final class TransferEngine: ObservableObject {
             return existing.id
         }
         var task = DownloadTask(name: name, remotePath: remotePath, fsId: fsId,
-                                totalBytes: totalBytes, saveURL: dest, parallelism: parallelism)
+                                totalBytes: totalBytes, saveURL: dest, parallelism: parallelism,
+                                largeChunkSize: largeChunkSize)
         if fsId == 0 {
             task.status = .failed
             task.errorMessage = "缺少 fs_id，无法取下载链接"
@@ -814,9 +827,11 @@ final class TransferEngine: ObservableObject {
     /// 从文件列表条目开始下载（FileEntry.fsid 是字符串，转 Int64）。
     @discardableResult
     func start(entry: FileEntry, saveURL: URL? = nil,
-               parallelism: Int = TransferEngine.defaultParallelism) -> UUID {
+               parallelism: Int = TransferEngine.defaultParallelism,
+               largeChunkSize: Int = TransferEngine.defaultLargeChunkSize) -> UUID {
         start(name: entry.name, remotePath: entry.path, fsId: Int64(entry.fsid) ?? 0,
-              totalBytes: entry.size, saveURL: saveURL, parallelism: parallelism)
+              totalBytes: entry.size, saveURL: saveURL, parallelism: parallelism,
+              largeChunkSize: largeChunkSize)
     }
 
     /// 暂停：取消 runner，保留部分文件与状态文件；再 resume() 从已完成块继续。
