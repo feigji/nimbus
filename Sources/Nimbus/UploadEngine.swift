@@ -51,9 +51,10 @@ import Combine
 //   CryptoKit Insecure.MD5，按 chunk 流式读文件算，不一次读入大文件。
 // - 并发：默认单文件 4 并发分片，同时 2 个文件（maxConcurrentFiles）。
 // - 失败：每分片最多 3 次尝试，失败原因要具体（含分片号与最后一次错误）。
-// - 断点：本地文件同目录 `<文件名>.nimbus-uploading` JSON，存已完成分片
-//   索引、totalBytes、uploadId、route 等，绝不存 token；uploadId 一致才
-//   复用已完成分片，否则以服务端剩余列表为准。
+// - 断点：~/Library/Application Support/Nimbus/Transfers/UploadStates/
+//   下的 <SHA256(源绝对路径)前16位>.json，存已完成分片索引、totalBytes、
+//   uploadId、route 等，绝不存 token；uploadId 一致才复用已完成分片，
+//   否则以服务端剩余列表为准。不在源文件旁边写侧文件。
 // - 完成：校验目标目录下文件存在且大小一致，不对即 failed，绝不假成功。
 // - 失败态：保留 errorMessage 与状态文件，retry() 从已完成分片继续
 //   （重新 precreate 拿 uploadId，服务端返回剩余分片时优先用服务端列表）。
@@ -64,10 +65,14 @@ import Combine
 //   不需要真实百度账号或 token。
 // ---------------------------------------------------------------------------
 
-// MARK: - 断点状态文件（本地文件同目录 `<文件名>.nimbus-uploading` JSON）
+// MARK: - 断点状态文件（统一数据目录 Transfers/UploadStates/ 下的哈希 JSON）
 
 /// 只存恢复上传需要的字段：路径、大小、分片、uploadId、已完成分片、路由。
 /// 绝不存 access_token。route 取值 "direct" / "staging"（见文件头）。
+/// 文件名 = SHA256("upload:" + 源绝对路径) 前 16 位 hex + .json
+/// （见 LocalStore.transferStateFileURL）。旧版在源文件旁边的
+/// `<文件名>.nimbus-uploading` 只在 load() 恢复时读一次并导入新位置
+/// 后删除，不全盘扫描。
 struct UploadStateFile: Codable, Sendable {
     var version: Int = 1
     var localPath: String
@@ -83,22 +88,41 @@ struct UploadStateFile: Codable, Sendable {
     static let routeStaging = "staging"
 
     static func stateFileURL(for localURL: URL) -> URL {
+        LocalStore.transferStateFileURL(kind: .upload, key: "upload:\(localURL.path)")
+    }
+
+    /// 旧版侧文件路径（仅用于一次性导入与删除，不再新建）。
+    static func legacyStateFileURL(for localURL: URL) -> URL {
         localURL.appendingPathExtension("nimbus-uploading")
     }
 
     static func load(for localURL: URL) -> UploadStateFile? {
         let url = stateFileURL(for: localURL)
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(UploadStateFile.self, from: data)
+        if let data = try? Data(contentsOf: url),
+           let state = try? JSONDecoder().decode(UploadStateFile.self, from: data) {
+            return state
+        }
+        // 旧版导入：对应任务恢复时按旧路径读一次，导入新位置后删旧文件。
+        let legacy = legacyStateFileURL(for: localURL)
+        guard let data = try? Data(contentsOf: legacy),
+              let state = try? JSONDecoder().decode(UploadStateFile.self, from: data) else {
+            return nil
+        }
+        save(state, for: url)
+        try? FileManager.default.removeItem(at: legacy)
+        return state
     }
 
     static func save(_ state: UploadStateFile, for stateURL: URL) {
+        try? FileManager.default.createDirectory(
+            at: stateURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard let data = try? JSONEncoder().encode(state) else { return }
         try? data.write(to: stateURL, options: [.atomic])
     }
 
     static func delete(for localURL: URL) {
         try? FileManager.default.removeItem(at: stateFileURL(for: localURL))
+        try? FileManager.default.removeItem(at: legacyStateFileURL(for: localURL))
     }
 }
 
@@ -322,10 +346,13 @@ struct UploadRunner: @unchecked Sendable {
                 if route == UploadStateFile.routeDirect, Self.isNoAccessError(error) {
                     // 直接上传无权，已回退到 /apps/bdpan 中转（UI 上不显示失败）。
                     route = UploadStateFile.routeStaging
+                    // 注意：save 的第二个参数是状态文件路径，不是源文件路径；
+                    // 旧代码误传 localURL 会把 JSON 写到用户源文件上，已修正。
                     UploadStateFile.save(UploadStateFile(
                         version: 1, localPath: localURL.path, stagingPath: stagingPath,
                         destDir: destDir, totalBytes: total, chunkSize: chunkSize,
-                        uploadId: nil, completedChunks: [], route: route), for: localURL)
+                        uploadId: nil, completedChunks: [], route: route),
+                        for: UploadStateFile.stateFileURL(for: localURL))
                     try await attemptUpload(
                         route: route, snapshot: snapshot, stagingPath: stagingPath,
                         destDir: destDir, localURL: localURL, chunkSize: chunkSize,
@@ -663,8 +690,8 @@ final class UploadEngine: ObservableObject {
     /// 取不到本地文件大小时建一个 failed 任务并返回其 id。
     @discardableResult
     func start(localURL: URL, destDir: String,
-               chunkSize: Int = Self.defaultChunkSize,
-               parallelism: Int = Self.defaultParallelism) -> UUID {
+               chunkSize: Int = UploadEngine.defaultChunkSize,
+               parallelism: Int = UploadEngine.defaultParallelism) -> UUID {
         let name = localURL.lastPathComponent
         let destPath = joinPath(destDir, name)
         if let existing = tasks.first(where: {

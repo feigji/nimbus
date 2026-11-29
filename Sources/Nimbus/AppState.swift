@@ -10,10 +10,10 @@ let NOTICE_SUMMARY = """
 确认即表示你已阅读并同意以上安全须知。
 """
 
-/// 启动日志（落盘取证用）：~/Library/Logs/BdPan/startup.log
+/// 启动日志（落盘取证用）：~/Library/Application Support/Nimbus/Logs/startup.log
+/// Nimbus 自己写的所有文件都在该根目录下，见 LocalStore。
 func bootLog(_ msg: String) {
-    let dir = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Logs/BdPan", isDirectory: true)
+    let dir = LocalStore.logsDir()
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let secs = Int(Date().timeIntervalSince1970)
     let line = "[\(secs)] \(msg)\n"
@@ -112,7 +112,8 @@ final class AppState: ObservableObject {
     @Published var defaultPeriod: Int64 = 7
     @Published var tokenInput = ""
     @Published var tokenMsg = ""
-    @Published var cacheSize: UInt64 = 0
+    /// 数据目录总大小（Cache + Logs + Transfers，设置页显示用）。
+    @Published var dataSize: UInt64 = 0
     @Published var logoutArmed = false
     /// 毛玻璃程度 0.3...1.0（默认 0.65，照 v7 设置页滑杆），存 settings.json 的 glass
     @Published var glassLevel: Double = 0.65
@@ -150,6 +151,9 @@ final class AppState: ObservableObject {
     // -----------------------------------------------------------------------
 
     init() {
+        // 一次性迁移先行：旧位置的 token/settings/缓存/日志搬到新根目录，
+        // 再写启动日志、读设置（两者都已指向新位置）。
+        LocalStore.migrateLegacyData()
         bootLog("process start")
         loadSettings()
         rememberWindowPosition = UserDefaults.standard.object(forKey: "rememberWindowPosition") as? Bool ?? true
@@ -184,9 +188,8 @@ final class AppState: ObservableObject {
         }.store(in: &cancellables)
         hasToken = LocalStore.loadToken() != nil
         fCur = hasToken ? "/" : BDPAN_ZONE
-        try? FileManager.default.createDirectory(
-            at: LocalStore.cacheDir(), withIntermediateDirectories: true)
-        cacheSize = LocalStore.dirSize(LocalStore.cacheDir())
+        LocalStore.ensureDataDirs()
+        dataSize = LocalStore.dataSize()
         startPerfSampler()
         if let bd = locateBdpan() {
             let now = Int(Date().timeIntervalSince1970)

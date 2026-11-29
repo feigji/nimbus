@@ -78,10 +78,14 @@ struct FilesView: View {
                     Group {
                         if state.fGrid {
                             FilesGridView()
-                                .transition(.opacity.combined(with: .scale(0.99)))
+                                // macOS 13：.scale(0.99) 无标签写法只能解析到
+                                // macOS 14 的新 Transition 协议，改成纯 .opacity
+                                // 交叉淡入（0.99 缩放肉眼不可见，不损失效果）。
+                                .transition(.opacity)
                         } else {
                             FilesListView()
-                                .transition(.opacity.combined(with: .scale(0.99)))
+                                // 同上：macOS 13 用纯 .opacity，不用 .scale(0.99)。
+                                .transition(.opacity)
                         }
                     }
                     .frame(maxWidth: .infinity)

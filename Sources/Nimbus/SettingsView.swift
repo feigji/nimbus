@@ -54,7 +54,7 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                PageTitle(title: "设置", sub: "界面、授权与本地缓存")
+                PageTitle(title: "设置", sub: "界面、授权与本地数据")
 
                 // 界面与偏好
                 VStack(spacing: 0) {
@@ -95,17 +95,15 @@ struct SettingsView: View {
                         SegControl(labels: ["4 MB", "8 MB", "16 MB", "32 MB"], selection: chunkSizeSel)
                     }
                     Divider().opacity(0.4)
-                    settingRow(title: "本地缓存",
-                               desc: "应用缓存目录 · 当前 \(fmtSize(state.cacheSize))") {
-                        GhostButton(title: "清理缓存") {
-                            let dir = LocalStore.cacheDir()
-                            if let entries = try? FileManager.default.contentsOfDirectory(
-                                at: dir, includingPropertiesForKeys: nil) {
-                                for e in entries {
-                                    try? FileManager.default.removeItem(at: e)
-                                }
+                    settingRow(title: "数据目录",
+                               desc: "\(LocalStore.appSupportDir().path) · 当前 \(fmtSize(state.dataSize))") {
+                        HStack(spacing: 10) {
+                            GhostButton(title: "在 Finder 中打开") {
+                                NSWorkspace.shared.open(LocalStore.appSupportDir())
                             }
-                            state.cacheSize = LocalStore.dirSize(LocalStore.cacheDir())
+                            GhostButton(title: "清理缓存与日志") {
+                                clearCacheAndLogs()
+                            }
                         }
                     }
                     Divider().opacity(0.4)
@@ -133,6 +131,7 @@ struct SettingsView: View {
                 .onAppear {
                     launchAtLogin = SMAppService.mainApp.status == .enabled
                     downloadDirPath = TransferEngine.defaultDownloadDirectory().path
+                    state.dataSize = LocalStore.dataSize()
                 }
 
                 // 全盘 API 授权
@@ -140,7 +139,7 @@ struct SettingsView: View {
                     Text("全盘 API 授权")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundColor(state.pal.text)
-                    Text("粘贴百度网盘开放平台的 access_token 后，可浏览全盘文件、使用回收站、转存归位与移动文件。令牌只保存在本机（~/Library/Application Support/BdPan/token.txt，权限 0600），不上传、不随应用分发。")
+                    Text("粘贴百度网盘开放平台的 access_token 后，可浏览全盘文件、使用回收站、转存归位与移动文件。令牌只保存在本机（~/Library/Application Support/Nimbus/token.txt，权限 0600），不上传、不随应用分发。")
                         .font(.system(size: 12.5))
                         .foregroundColor(state.pal.muted)
                         .lineSpacing(3)
@@ -233,6 +232,23 @@ struct SettingsView: View {
             }
             .padding(EdgeInsets(top: 22, leading: 24, bottom: 24, trailing: 24))
         }
+    }
+
+    /// 清理缓存与日志：清 Cache/ 与 Logs/ 的全部内容，再删已完成任务
+    /// 遗留的传输状态文件（进行中 / 已暂停 / 失败任务的状态文件保留，
+    /// 断点续传不受影响）。不删 token.txt、不删 settings.json。
+    private func clearCacheAndLogs() {
+        let keeping = Set(
+            state.transferEngine.tasks
+                .filter { [.active, .paused, .failed].contains($0.status) }
+                .compactMap { $0.saveURL.map { DownloadStateFile.stateFileURL(for: $0) } }
+            + state.uploadEngine.tasks
+                .filter { [.active, .paused, .failed].contains($0.status) }
+                .compactMap { $0.saveURL.map { UploadStateFile.stateFileURL(for: $0) } }
+        )
+        LocalStore.clearCacheAndLogs()
+        LocalStore.removeOrphanedTransferStates(keeping: keeping)
+        state.dataSize = LocalStore.dataSize()
     }
 
     private func pickDownloadDir() {

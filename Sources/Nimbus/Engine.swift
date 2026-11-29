@@ -13,6 +13,9 @@ struct BdPan {
 }
 
 /// 定位顺序：.app 包内 Resources/bdpan → 可执行文件同目录 → ~/.local/bin/bdpan
+/// 注意：bdpan CLI 自身的登录配置在 ~/.config/bdpan/，那是第三方 CLI
+/// 自有的目录，不属于 Nimbus。Nimbus 不重定向它的 HOME/XDG，也不去
+/// 动它——Nimbus 自己写的文件只在 ~/Library/Application Support/Nimbus/ 下。
 func locateBdpan() -> BdPan? {
     let fm = FileManager.default
     var candidates: [(String, String?)] = []

@@ -255,19 +255,26 @@ struct SmoothSparkline: View {
         return path
     }
 
+    /// 面积填充路径：把线条向下封到底边。单独算成 Path，
+    /// 不要把 addLine/closeSubpath 这类返回 Void 的 mutating
+    /// 语句写进 ViewBuilder（type '()' cannot conform to 'View'）。
+    private func areaPath(from line: Path, in size: CGSize) -> Path {
+        var area = line
+        area.addLine(to: CGPoint(x: size.width, y: size.height))
+        area.addLine(to: CGPoint(x: 0, y: size.height))
+        area.closeSubpath()
+        return area
+    }
+
     var body: some View {
         GeometryReader { geo in
             let pts = points(in: geo.size)
             if pts.count >= 2 {
                 let line = smoothPath(pts, in: geo.size)
-                // 面积填充
-                var area = line
-                area.addLine(to: CGPoint(x: geo.size.width, y: geo.size.height))
-                area.addLine(to: CGPoint(x: 0, y: geo.size.height))
-                area.closeSubpath()
-                area.fill(LinearGradient(
-                    colors: [state.pal.accent.opacity(0.25), state.pal.accent.opacity(0.02)],
-                    startPoint: .top, endPoint: .bottom))
+                areaPath(from: line, in: geo.size)
+                    .fill(LinearGradient(
+                        colors: [state.pal.accent.opacity(0.25), state.pal.accent.opacity(0.02)],
+                        startPoint: .top, endPoint: .bottom))
                 line.stroke(state.pal.accent, lineWidth: 1.8)
             }
         }

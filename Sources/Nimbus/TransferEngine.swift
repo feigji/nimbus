@@ -16,8 +16,9 @@ import Combine
 // - 动态块队列：worker 空闲即领下一块，不均分。
 // - SVIP 默认：单文件 12 并发，同时 1 个文件（maxConcurrentFiles）。
 // - 失败：每块最多 3 次尝试，第 2/3 次先重新调 filemetas 换链再试。
-// - 断点：目标文件同目录 `<文件名>.nimbus-downloading` JSON，存已完成块索引、
-//   totalBytes、原始 dlink（不含 token，绝不存 access_token）。
+// - 断点：~/Library/Application Support/Nimbus/Transfers/DownloadStates/
+//   下的 <SHA256(目标绝对路径)前16位>.json，存已完成块索引、totalBytes、
+//   原始 dlink（不含 token，绝不存 access_token）。不在用户文件旁边写侧文件。
 // - 写入：按偏移 FileHandle seek + write，不预分配文件。
 // - 完成：校验文件大小，不对即 failed，保留部分文件与状态文件。
 // - 失败态：保留 errorMessage、部分文件与状态文件，retry() 从已完成块继续。
@@ -149,9 +150,13 @@ func fmtDuration(_ seconds: Double) -> String {
     return "\(s / 3600)小时\((s % 3600) / 60)分"
 }
 
-// MARK: - 断点状态文件（目标文件同目录 `<文件名>.nimbus-downloading` JSON）
+// MARK: - 断点状态文件（统一数据目录 Transfers/DownloadStates/ 下的哈希 JSON）
 
 /// 只存：已完成块索引、totalBytes、原始 dlink。绝不存 access_token。
+/// 文件名 = SHA256("download:" + 目标绝对路径) 前 16 位 hex + .json
+/// （见 LocalStore.transferStateFileURL）。旧版在目标文件旁边的
+/// `<文件名>.nimbus-downloading` 只在 load() 恢复时读一次并导入新位置
+/// 后删除，不全盘扫描。
 struct DownloadStateFile: Codable, Sendable {
     var version: Int = 1
     var fsId: Int64
@@ -162,22 +167,41 @@ struct DownloadStateFile: Codable, Sendable {
     var updatedAt: Date = Date()
 
     static func stateFileURL(for saveURL: URL) -> URL {
+        LocalStore.transferStateFileURL(kind: .download, key: "download:\(saveURL.path)")
+    }
+
+    /// 旧版侧文件路径（仅用于一次性导入与删除，不再新建）。
+    static func legacyStateFileURL(for saveURL: URL) -> URL {
         saveURL.appendingPathExtension("nimbus-downloading")
     }
 
     static func load(for saveURL: URL) -> DownloadStateFile? {
         let url = stateFileURL(for: saveURL)
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(DownloadStateFile.self, from: data)
+        if let data = try? Data(contentsOf: url),
+           let state = try? JSONDecoder().decode(DownloadStateFile.self, from: data) {
+            return state
+        }
+        // 旧版导入：对应任务恢复时按旧路径读一次，导入新位置后删旧文件。
+        let legacy = legacyStateFileURL(for: saveURL)
+        guard let data = try? Data(contentsOf: legacy),
+              let state = try? JSONDecoder().decode(DownloadStateFile.self, from: data) else {
+            return nil
+        }
+        save(state, for: url)
+        try? FileManager.default.removeItem(at: legacy)
+        return state
     }
 
     static func save(_ state: DownloadStateFile, for stateURL: URL) {
+        try? FileManager.default.createDirectory(
+            at: stateURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard let data = try? JSONEncoder().encode(state) else { return }
         try? data.write(to: stateURL, options: [.atomic])
     }
 
     static func delete(for saveURL: URL) {
         try? FileManager.default.removeItem(at: stateFileURL(for: saveURL))
+        try? FileManager.default.removeItem(at: legacyStateFileURL(for: saveURL))
     }
 }
 
@@ -559,7 +583,10 @@ final class TransferEngine: ObservableObject {
         if let session {
             self.session = session
         } else {
-            let cfg = URLSessionConfiguration.default
+            // ephemeral 会话：下载走 Range 直写目标文件，不落盘系统缓存。
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.urlCache = nil
+            cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
             cfg.timeoutIntervalForRequest = 300
             cfg.timeoutIntervalForResource = 0
             self.session = URLSession(configuration: cfg)
@@ -648,7 +675,7 @@ final class TransferEngine: ObservableObject {
     /// 直接返回已有任务的 id。
     @discardableResult
     func start(name: String, remotePath: String, fsId: Int64, totalBytes: UInt64,
-               saveURL: URL? = nil, parallelism: Int = Self.defaultParallelism) -> UUID {
+               saveURL: URL? = nil, parallelism: Int = TransferEngine.defaultParallelism) -> UUID {
         let dest = saveURL ?? Self.defaultDownloadDirectory().appendingPathComponent(name)
         if let existing = tasks.first(where: {
             $0.fsId == fsId && $0.saveURL == dest
@@ -682,7 +709,7 @@ final class TransferEngine: ObservableObject {
     /// 从文件列表条目开始下载（FileEntry.fsid 是字符串，转 Int64）。
     @discardableResult
     func start(entry: FileEntry, saveURL: URL? = nil,
-               parallelism: Int = Self.defaultParallelism) -> UUID {
+               parallelism: Int = TransferEngine.defaultParallelism) -> UUID {
         start(name: entry.name, remotePath: entry.path, fsId: Int64(entry.fsid) ?? 0,
               totalBytes: entry.size, saveURL: saveURL, parallelism: parallelism)
     }

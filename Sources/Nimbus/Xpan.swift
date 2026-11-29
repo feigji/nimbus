@@ -1,10 +1,11 @@
 import Foundation
+import CryptoKit
 
 // 自研全盘 API 客户端：百度网盘开放平台 xpan REST 接口（移植自 Rust 版 xpan.rs，
 // 调用方式与 Muse 连接器 custom.baidu-netdisk 的 baidu.py 一致：
 // 基址 https://pan.baidu.com/rest/2.0/xpan，access_token 走 query 参数）。
 //
-// token 由用户在设置页粘贴，保存在 ~/Library/Application Support/BdPan/token.txt
+// token 由用户在设置页粘贴，保存在 ~/Library/Application Support/Nimbus/token.txt
 // （权限 0600），不硬编码、不随包分发。
 
 let XPAN_BASE = "https://pan.baidu.com/rest/2.0/xpan"
@@ -13,21 +14,157 @@ let SHARE_RELAY_DIR = "/apps/bdpan/分享中转"
 
 // ---------------------------------------------------------------------------
 // 本地目录与 token 存取
+//
+// Nimbus 自己写的所有文件只放在一个根目录下：
+//   ~/Library/Application Support/Nimbus/
+//     settings.json            应用设置
+//     token.txt                全盘 API 令牌（0600）
+//     Cache/                   应用缓存（原 ~/Library/Caches/BdPan/）
+//     Logs/startup.log         启动日志（原 ~/Library/Logs/BdPan/startup.log）
+//     Transfers/DownloadStates/  下载断点状态 JSON（按目标路径哈希命名）
+//     Transfers/UploadStates/    上传断点状态 JSON（按源路径哈希命名）
+// 除用户自己选的下载目标文件外，不在其他任何地方写文件；不在用户文件
+// 旁边生成 .nimbus-downloading / .nimbus-uploading 侧文件。
+// 其余文件一律通过 LocalStore 取路径，禁止硬编码旧路径。
+// 注意：bdpan CLI 自身的配置在 ~/.config/bdpan/，那是第三方 CLI 自有
+// 目录，不属于 Nimbus，不重定向它的 HOME/XDG，也不去动它。
 // ---------------------------------------------------------------------------
+
+/// 传输断点状态的种类：下载 / 上传各一个子目录。
+enum TransferStateKind: String {
+    case download
+    case upload
+}
 
 enum LocalStore {
     static func appSupportDir() -> URL {
         FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/BdPan", isDirectory: true)
+            .appendingPathComponent("Library/Application Support/Nimbus", isDirectory: true)
     }
 
     static func cacheDir() -> URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Caches/BdPan", isDirectory: true)
+        appSupportDir().appendingPathComponent("Cache", isDirectory: true)
+    }
+
+    static func logsDir() -> URL {
+        appSupportDir().appendingPathComponent("Logs", isDirectory: true)
+    }
+
+    static func transferStatesDir(_ kind: TransferStateKind) -> URL {
+        let sub = kind == .download ? "DownloadStates" : "UploadStates"
+        return appSupportDir()
+            .appendingPathComponent("Transfers", isDirectory: true)
+            .appendingPathComponent(sub, isDirectory: true)
+    }
+
+    /// 确保根目录及各子目录存在（启动与首次写盘前调用）。
+    static func ensureDataDirs() {
+        let fm = FileManager.default
+        for dir in [appSupportDir(), cacheDir(), logsDir(),
+                    transferStatesDir(.download), transferStatesDir(.upload)] {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+    }
+
+    /// 传输状态文件名：对 key 做 SHA256，取前 16 位 hex + .json。
+    /// key 本身是稳定标识（下载取目标绝对路径，上传取源绝对路径）；
+    /// fsId / 文件大小 / mtime 不进文件名，存在 JSON 内容里，load 时
+    /// 再校验（对不上就视为无断点，从头开始），所以同路径换文件也不会
+    /// 误用旧断点。
+    static func transferStateFileURL(kind: TransferStateKind, key: String) -> URL {
+        let digest = SHA256.hash(data: Data(key.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return transferStatesDir(kind)
+            .appendingPathComponent(String(hex.prefix(16)) + ".json")
     }
 
     static func tokenPath() -> URL {
         appSupportDir().appendingPathComponent("token.txt")
+    }
+
+    /// 数据目录总大小：Cache + Logs + Transfers 三项合计（设置页显示用）。
+    static func dataSize() -> UInt64 {
+        dirSize(cacheDir()) + dirSize(logsDir())
+            + dirSize(appSupportDir().appendingPathComponent("Transfers", isDirectory: true))
+    }
+
+    /// 清理缓存与日志：删 Cache/ 与 Logs/ 下的全部内容，不删目录本身，
+    /// 不删 token.txt 与 settings.json。传输状态文件不在这里删，
+    /// 见 removeOrphanedTransferStates(keeping:)。
+    static func clearCacheAndLogs() {
+        let fm = FileManager.default
+        for dir in [cacheDir(), logsDir()] {
+            guard let entries = try? fm.contentsOfDirectory(
+                at: dir, includingPropertiesForKeys: nil) else { continue }
+            for e in entries { try? fm.removeItem(at: e) }
+        }
+    }
+
+    /// 删“已完成任务遗留”的传输状态文件：只保留 keeping 里的文件
+    /// （进行中 / 已暂停 / 失败任务的状态文件），其余 .json 一律删除。
+    /// 正常情况下 done/cancelled 的任务在结束时已删状态文件，这里是
+    /// 兜底清理（例如任务从列表移除后留下的孤儿文件）。
+    static func removeOrphanedTransferStates(keeping: Set<URL>) {
+        let fm = FileManager.default
+        for kind in [TransferStateKind.download, .upload] {
+            let dir = transferStatesDir(kind)
+            guard let entries = try? fm.contentsOfDirectory(
+                at: dir, includingPropertiesForKeys: nil) else { continue }
+            for e in entries where e.pathExtension == "json" && !keeping.contains(e) {
+                try? fm.removeItem(at: e)
+            }
+        }
+    }
+
+    /// 一次性迁移（启动时调一次，失败静默）：把旧位置的数据搬到新根目录。
+    /// 旧位置：~/Library/Application Support/BdPan/（token.txt、settings.json）、
+    /// ~/Library/Caches/BdPan/（缓存内容）、~/Library/Logs/BdPan/startup.log。
+    /// 目标已存在时不覆盖；搬完后旧目录为空就删掉，删不掉也不报错。
+    /// 下载/上传断点侧文件（.nimbus-downloading / .nimbus-uploading）不在
+    /// 这里搬——不全盘扫描用户目录，只在对应任务恢复时由状态文件的
+    /// load() 按旧路径读一次并导入新位置后删除。
+    static func migrateLegacyData() {
+        ensureDataDirs()
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+        let legacySupport = home.appendingPathComponent(
+            "Library/Application Support/BdPan", isDirectory: true)
+        let legacyCache = home.appendingPathComponent(
+            "Library/Caches/BdPan", isDirectory: true)
+        let legacyLogs = home.appendingPathComponent(
+            "Library/Logs/BdPan", isDirectory: true)
+
+        func moveFileIfNeeded(_ src: URL, to dst: URL) {
+            guard fm.fileExists(atPath: src.path),
+                  !fm.fileExists(atPath: dst.path) else { return }
+            if (try? fm.moveItem(at: src, to: dst)) == nil {
+                // 跨卷等 move 失败时退化为复制 + 删除源文件。
+                if (try? fm.copyItem(at: src, to: dst)) != nil {
+                    try? fm.removeItem(at: src)
+                }
+            }
+        }
+        moveFileIfNeeded(legacySupport.appendingPathComponent("token.txt"),
+                         to: tokenPath())
+        moveFileIfNeeded(legacySupport.appendingPathComponent("settings.json"),
+                         to: appSupportDir().appendingPathComponent("settings.json"))
+        moveFileIfNeeded(legacyLogs.appendingPathComponent("startup.log"),
+                         to: logsDir().appendingPathComponent("startup.log"))
+        if let entries = try? fm.contentsOfDirectory(
+            at: legacyCache, includingPropertiesForKeys: nil) {
+            for e in entries {
+                let dst = cacheDir().appendingPathComponent(e.lastPathComponent)
+                if !fm.fileExists(atPath: dst.path) {
+                    try? fm.moveItem(at: e, to: dst)
+                }
+            }
+        }
+        for dir in [legacySupport, legacyCache, legacyLogs] {
+            if let entries = try? fm.contentsOfDirectory(
+                at: dir, includingPropertiesForKeys: nil), entries.isEmpty {
+                try? fm.removeItem(at: dir)
+            }
+        }
     }
 
     static func loadToken() -> String? {
@@ -105,14 +242,20 @@ final class XpanClient {
     init(token: String, calls: Counter, uploadSession: URLSession? = nil) {
         self.token = token
         self.calls = calls
-        let cfg = URLSessionConfiguration.default
+        // ephemeral 会话：不落盘任何缓存/cookie（Nimbus 不在系统缓存目录
+        // 留文件；access_token 走 query 参数，不依赖 cookie）。
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.urlCache = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.timeoutIntervalForRequest = 60
         cfg.timeoutIntervalForResource = 120
         self.session = URLSession(configuration: cfg)
         if let uploadSession {
             self.uploadSession = uploadSession
         } else {
-            let upCfg = URLSessionConfiguration.default
+            let upCfg = URLSessionConfiguration.ephemeral
+            upCfg.urlCache = nil
+            upCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
             upCfg.timeoutIntervalForRequest = 30
             upCfg.timeoutIntervalForResource = 30
             self.uploadSession = URLSession(configuration: upCfg)
