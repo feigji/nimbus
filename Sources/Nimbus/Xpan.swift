@@ -84,18 +84,39 @@ enum LocalStore {
 // xpan 客户端（在引擎后台队列里使用，阻塞式）
 // ---------------------------------------------------------------------------
 
+/// precreate 返回：uploadId 为本次上传会话 id；returnType==2 表示秒传命中
+/// （文件已在目标路径，无需传片与 create）；blockList 为服务端仍需上传的
+/// 分片序号（也可能为空——空时调用方按本地状态文件恢复，不代表无需上传）。
+struct PrecreateResult: Sendable {
+    var uploadId: String?
+    var returnType: Int
+    var blockList: [Int]
+}
+
 final class XpanClient {
     private let token: String
     private let session: URLSession
+    /// superfile2 专用短超时会话（每分片 30 秒），与上面 60/120 秒的同步
+    /// 会话分开，不改现有 session。调用方也可注入自带 URLProtocol 的会话
+    /// （测试用），注入时直接用注入的会话，不再自建。
+    private let uploadSession: URLSession
     private let calls: Counter
 
-    init(token: String, calls: Counter) {
+    init(token: String, calls: Counter, uploadSession: URLSession? = nil) {
         self.token = token
         self.calls = calls
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 60
         cfg.timeoutIntervalForResource = 120
         self.session = URLSession(configuration: cfg)
+        if let uploadSession {
+            self.uploadSession = uploadSession
+        } else {
+            let upCfg = URLSessionConfiguration.default
+            upCfg.timeoutIntervalForRequest = 30
+            upCfg.timeoutIntervalForResource = 30
+            self.uploadSession = URLSession(configuration: upCfg)
+        }
     }
 
     private func makeURL(_ path: String, _ params: [(String, String)]) -> String {
@@ -194,6 +215,174 @@ final class XpanClient {
             ("recursion", "1"),
         ])
         return XpanClient.parseItems(v)
+    }
+
+    /// 取下载链接（filemetas，dlink=1）：返回 [fs_id: dlink]。
+    /// 接口：GET /xpan/file?method=filemetas&fsids=[fsid,...]&dlink=1
+    /// （基址 XPAN_BASE = https://pan.baidu.com/rest/2.0/xpan）。
+    /// 返回体可能是 {"list": [{fs_id, dlink, ...}]} 或 {"info": [...] }，两者都兼容。
+    /// 注意：
+    /// - 返回的 dlink 本身不含 access_token，调用方发 Range 请求时再拼
+    ///   `&access_token=<token>`；token 只从 LocalStore 读取，绝不写入日志。
+    /// - 同步风格（复用已有的 get/sendSync），调用方须在后台队列/Task.detached
+    ///   里调用，不要在主线程直接调。
+    func filemetas(fsids: [Int64], dlink: Bool = true) throws -> [Int64: String] {
+        guard !fsids.isEmpty else { return [:] }
+        let fsidsJson = "[" + fsids.map(String.init).joined(separator: ",") + "]"
+        let v = try get("/file", [
+            ("method", "filemetas"),
+            ("fsids", fsidsJson),
+            ("dlink", dlink ? "1" : "0"),
+        ])
+        var out: [Int64: String] = [:]
+        let items = jarr(jval(v, "list")) ?? jarr(jval(v, "info")) ?? []
+        for it in items {
+            let id = ji64(jval(it, "fs_id"))
+            guard id != 0 else { continue }
+            if let link = jval(it, "dlink") as? String, !link.isEmpty {
+                out[id] = link
+            }
+        }
+        return out
+    }
+
+    // ---- 上传（官方方式：precreate → superfile2 → create） ----
+    //
+    // 约束（与 filemetas 一致）：同步风格，token 从 LocalStore 读，不进日志；
+    // 调用方须在后台队列 / Task.detached 里调用，不要在主线程直接调。
+    // superfile2 例外：本身就是 async，用独立的 30 秒上传会话。
+    //
+    // 注意：设计前提（用户明确）——百度开放平台 API 可以全盘上传，
+    // skill 的 API 只能上传 /apps 目录。所以主流程是直接用本接口上传到
+    // 用户选的目标目录（全盘直传）；只有直接上传报无权访问（errno 31064
+    // 一类）时，UploadRunner 才兜底回退到 /apps/bdpan 中转再 move 归位
+    // （见 UploadEngine.swift 文件头注释；主次关系与回退逻辑未经真机验证）。
+
+    private static func jsonStringArray(_ values: [String]) -> String {
+        let data = (try? JSONSerialization.data(withJSONObject: values)) ?? Data()
+        return String(data: data, encoding: .utf8) ?? "[]"
+    }
+
+    /// 预创建上传：POST /file?method=precreate。
+    /// - Parameters:
+    ///   - path: 目标全盘路径（主流程为用户选的目标目录 destDir/<文件名>；
+    ///     兜底回退时为 /apps/bdpan/<文件名>）。
+    ///   - size: 文件总字节数。
+    ///   - blockList: 全部 chunk 的 MD5（hex 小写），按分片顺序。
+    ///   - rtype: 1=上传文件（默认）。
+    /// - Returns: uploadId / returnType / 服务端仍需上传的分片序号。
+    ///   returnType==2 为秒传命中。errno 非 0 时 check() 抛 Fail（文案含 errno）。
+    func precreate(path: String, size: UInt64, blockList: [String], rtype: Int = 1) throws -> PrecreateResult {
+        let v = try postForm("/file", [("method", "precreate")], [
+            ("path", path),
+            ("size", String(size)),
+            ("autoinit", "1"),
+            ("block_list", Self.jsonStringArray(blockList)),
+            ("rtype", String(rtype)),
+        ])
+        let uploadId = (jval(v, "uploadid") as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let returnType = Int(ji64(jval(v, "return_type")))
+        var remaining: [Int] = []
+        if let arr = jarr(jval(v, "block_list")) {
+            for it in arr {
+                if let n = jnum(it) { remaining.append(n.intValue) }
+            }
+        }
+        return PrecreateResult(uploadId: uploadId, returnType: returnType, blockList: remaining)
+    }
+
+    /// 取上传 host 列表：GET /file?method=locateupload。
+    /// best-effort：返回体形态不固定，尽力解析 host 字段；任何失败（网络、
+    /// errno、解析）都返回空数组，不抛错，调用方忽略即可。
+    func locateUpload() throws -> [String] {
+        guard let v = try? get("/file", [("method", "locateupload")]) else { return [] }
+        var hosts: [String] = []
+        // 兼容几种返回形态：{"list":[{"host":...}]} / {"host":[...]} / {"hosts":[...]}
+        if let list = jarr(jval(v, "list")) {
+            for it in list {
+                if let h = jval(it, "host") as? String, !h.isEmpty { hosts.append(h) }
+            }
+        }
+        if hosts.isEmpty, let arr = jarr(jval(v, "host")) ?? jarr(jval(v, "hosts")) {
+            for it in arr {
+                if let h = it as? String, !h.isEmpty { hosts.append(h) }
+            }
+        }
+        var seen = Set<String>()
+        return hosts.filter { seen.insert($0).inserted }
+    }
+
+    /// 合并分片创建文件：POST /file?method=create。
+    /// 0 字节文件走 precreate + 本接口（空 block_list），不调 superfile2。
+    func createFile(path: String, size: UInt64, blockList: [String], rtype: Int = 1) throws {
+        _ = try postForm("/file", [("method", "create")], [
+            ("path", path),
+            ("size", String(size)),
+            ("block_list", Self.jsonStringArray(blockList)),
+            ("rtype", String(rtype)),
+            ("isdir", "0"),
+        ])
+    }
+
+    /// 上传一个分片：POST https://d.pcs.baidu.com/rest/2.0/pcs/superfile2
+    /// ?method=upload&type=tmpfile&path=<urlEncode>&uploadid=<>&partseq=<>
+    /// &access_token=<token>，multipart/form-data 单字段 file。
+    ///
+    /// multipart 格式（每分片一个请求）：
+    ///   --<boundary>\r\n
+    ///   Content-Disposition: form-data; name="file"; filename="<partseq>"\r\n
+    ///   Content-Type: application/octet-stream\r\n
+    ///   \r\n
+    ///   <分片原始字节>\r\n
+    ///   --<boundary>--\r\n
+    /// 注意：
+    /// - filename 直接用 partseq 数字（无扩展名），与百度 PCS superfile2 约定一致。
+    /// - 每个分片 30 秒超时（独立 uploadSession + 每次请求 timeoutInterval=30，
+    ///   不改现有 60/120 秒会话）；超时抛 URLError，由调用方按分片重试。
+    /// - 成功判定：HTTP 2xx 且返回 JSON 里 errno 缺失或为 0；非 2xx 或
+    ///   errno!=0 抛 Fail。成功体通常还带 md5/path，本接口不校验 md5。
+    /// - URL 里含 access_token：绝不打印、绝不写日志（本函数无任何日志）。
+    func superfile2(path: String, uploadId: String, partseq: Int, data: Data) async throws {
+        let urlString = "https://d.pcs.baidu.com/rest/2.0/pcs/superfile2"
+            + "?method=upload&type=tmpfile"
+            + "&path=\(urlEncode(path))"
+            + "&uploadid=\(urlEncode(uploadId))"
+            + "&partseq=\(partseq)"
+            + "&access_token=\(urlEncode(token))"
+        guard let url = URL(string: urlString) else {
+            throw Fail("分片 \(partseq) 上传地址无效")
+        }
+        let boundary = "NimbusBoundary-\(UUID().uuidString)"
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 30
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        req.httpBody = Self.multipartBody(boundary: boundary, filename: "\(partseq)", data: data)
+        let (respData, resp) = try await uploadSession.data(for: req)
+        guard let http = resp as? HTTPURLResponse else {
+            throw Fail("分片 \(partseq) 上传无响应")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw Fail("分片 \(partseq) 上传失败（HTTP \(http.statusCode)）")
+        }
+        if let parsed = try? JSONSerialization.jsonObject(with: respData),
+           let errno = jnum(jval(parsed, "errno"))?.int64Value, errno != 0 {
+            let msg = (jval(parsed, "errmsg") as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? "分片上传失败"
+            throw Fail("\(msg)（errno \(errno)）")
+        }
+    }
+
+    /// multipart/form-data 请求体：单字段 file，filename 为调用方传入的值。
+    /// boundary 由调用方生成（UUID，不会出现在分片数据里）；每段之间用 CRLF。
+    private static func multipartBody(boundary: String, filename: String, data: Data) -> Data {
+        var body = Data()
+        body.append(Data("--\(boundary)\r\n".utf8))
+        body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\n".utf8))
+        body.append(Data("Content-Type: application/octet-stream\r\n\r\n".utf8))
+        body.append(data)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        return body
     }
 
     func createDir(_ path: String) throws {
