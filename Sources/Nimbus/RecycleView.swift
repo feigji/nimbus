@@ -57,7 +57,7 @@ struct RecycleView: View {
                         .foregroundColor(state.pal.muted)
                         .padding(.bottom, 8)
                 }
-                if state.rLoaded && state.rItems.isEmpty {
+                if state.rLoaded && state.rItems.isEmpty && state.rMsg.isEmpty {
                     Text("回收站是空的。")
                         .font(.system(size: 14))
                         .foregroundColor(state.pal.muted)

@@ -345,7 +345,19 @@ final class XpanClient {
 
     private func get(_ path: String, _ params: [(String, String)]) throws -> Any {
         calls.inc()
-        guard let url = URL(string: makeURL(path, params)) else {
+        // 绝对地址：以 https:// 开头的 path 不再拼 XPAN_BASE，直接用它
+        // （容量主路 GET https://pan.baidu.com/api/quota 就走这里）。
+        let urlString: String
+        if path.hasPrefix("https://") {
+            var q = "access_token=\(urlEncode(token))"
+            for (k, v) in params {
+                q += "&\(k)=\(urlEncode(v))"
+            }
+            urlString = path.contains("?") ? "\(path)&\(q)" : "\(path)?\(q)"
+        } else {
+            urlString = makeURL(path, params)
+        }
+        guard let url = URL(string: urlString) else {
             throw Fail("接口地址无效")
         }
         var req = URLRequest(url: url)
@@ -373,10 +385,38 @@ final class XpanClient {
         try get("/nas", [("method", "uinfo")])
     }
 
-    /// 返回 (total, used) 字节
+    /// 返回 (total, used) 字节。
+    /// 主路 GET https://pan.baidu.com/api/quota（只带 access_token 查询参数），
+    /// 顶层解析 total/used——核对依据：alist/OpenList 的
+    /// drivers/baidu_netdisk/util.go:739-757 的 quota() 就是这么调的
+    /// （QuotaResp{errno, request_id, total, used}），根本不用
+    /// /xpan/nas?method=quota；后者回 errno 2 Param error。
+    /// 主路失败时回退 /xpan/nas?method=quota（同样解析顶层 total/used）；
+    /// 两路都失败时把两路的失败原文都带上（写清接口名与 errno），
+    /// 调用方 AppState 再拼进 quotaError 展示。
     func quota() throws -> (UInt64, UInt64) {
-        let v = try get("/nas", [("method", "quota")])
-        return (ju64(jval(v, "total")), ju64(jval(v, "used")))
+        do {
+            let v = try get("https://pan.baidu.com/api/quota", [])
+            let total = ju64(jval(v, "total"))
+            let used = ju64(jval(v, "used"))
+            guard total > 0 else {
+                throw Fail("pan.baidu.com/api/quota 返回 total 缺失/为 0")
+            }
+            return (total, used)
+        } catch let mainErr {
+            do {
+                let v = try get("/nas", [("method", "quota")])
+                let total = ju64(jval(v, "total"))
+                let used = ju64(jval(v, "used"))
+                guard total > 0 else {
+                    throw Fail("xpan/nas?method=quota 返回 total 缺失/为 0")
+                }
+                return (total, used)
+            } catch let fallbackErr {
+                throw Fail("全盘 API 容量查询失败：主路 pan.baidu.com/api/quota（\(errString(mainErr))），"
+                    + "回退路 xpan/nas?method=quota（\(errString(fallbackErr))）")
+            }
+        }
     }
 
     // ---- 文件 ----
@@ -772,7 +812,10 @@ final class XpanClient {
     //   清空 = 先列表取全部 fsid，再 delete
 
     func recycleList() throws -> [FileEntry] {
-        let v = try get("/file", [("method", "listrecycle")])
+        // 与 list 调用惯例一致：显式带 start=0&limit=1000（不带时服务端
+        // 用默认分页，回收站项目多时可能只回一部分）。
+        let v = try get("/file", [("method", "listrecycle"),
+                                  ("start", "0"), ("limit", "1000")])
         return XpanClient.parseItems(v)
     }
 

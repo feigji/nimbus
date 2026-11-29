@@ -34,12 +34,14 @@ struct RootView: View {
         .frame(minWidth: 980, idealWidth: 1180, minHeight: 640, idealHeight: 760)
         // 窗口圆角：窗口已是 .hiddenTitleBar（见 NimbusApp.swift），
         // 没有系统标题栏条可盖圆角；内容背景（BackgroundView / 侧边栏）
-        // 是方形铺满窗口的，在最外层裁成 12pt 连续圆角，与 macOS 系统
-        // 窗口圆角（约 10pt，Clash 界面同款观感）对齐。弹窗居中于窗口，
+        // 是方形铺满窗口的，在最外层裁成 17pt 连续圆角（从 12 提到 17，
+        // 接近 macOS 原生窗口的圆润感）。弹窗居中于窗口，
         // 最宽 560pt、最小窗口 980×640 时离四角最近也有约 65pt（含 30pt
-        // 阴影），12pt 只裁四角 12pt 区域，不会裁到弹窗；窗口阴影由
-        // 系统画在窗框外，也不受影响。
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        // 阴影），17pt 只裁四角 17pt 区域，不会裁到弹窗；窗口阴影由
+        // 系统画在窗框外，也不受影响。红绿灯在左上约 (12~76, 12~28)，
+        // 不在圆角裁切区内（圆角圆心 (17,17)，红绿灯离圆心 < 17pt），
+        // 不会被裁掉。
+        .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
         .preferredColorScheme(
             state.theme == .dark ? .dark : (state.theme == .light ? .light : nil)
         )
@@ -128,7 +130,7 @@ struct SidebarView: View {
             .padding(.horizontal, 8)
             .padding(.bottom, 8)
 
-            navGroup("概览", items: [(.dash, "仪表盘", "square.grid.2x2.fill", nil)])
+            navGroup("概览", items: [(.dash, "首页", "square.grid.2x2.fill", nil)])
             navGroup("功能", items: [
                 (.files, "文件", "folder.fill", nil),
                 (.tasks, "传输", "arrow.up.arrow.down", transferBadge > 0 ? transferBadge : nil),
@@ -258,7 +260,7 @@ struct TopBarView: View {
             return baseName(state.fCur)
         }
         switch state.page {
-        case .dash: return "仪表盘"
+        case .dash: return "首页"
         case .tasks: return "传输"
         case .transfer: return "转存"
         case .recycle: return "回收站"
@@ -269,7 +271,7 @@ struct TopBarView: View {
         }
     }
 
-    /// 面包屑段：(显示名, 路径)。点 Nimbus 回仪表盘；文件页每级可点回。
+    /// 面包屑段：(显示名, 路径)。点 Nimbus 回首页；文件页每级可点回。
     private var crumbSegments: [(label: String, path: String)] {
         guard state.page == .files, !state.fSearching else { return [] }
         if state.fCur == "/" { return [("全部文件", "/")] }
@@ -384,6 +386,12 @@ struct TopBarView: View {
         }
         .padding(.horizontal, 20)
         .frame(height: 58)
+        // 顶部拖拽手柄：28pt 高、通栏宽的透明视图贴在顶栏顶部作背景
+        //（见 NimbusApp.DragHandleView），点空白处拖动窗口；顶栏的
+        // 前进/后退/搜索/切换控件在它上面，点控件不受影响。
+        // isMovableByWindowBackground 已关，只有这里能拖顶栏，
+        // 三指滑动/滚动不再被当成拖窗口。
+        .background(DragHandleView().frame(height: 28), alignment: .top)
     }
 
     private func arrowButton(_ icon: String, enabled: Bool, action: @escaping () -> Void) -> some View {

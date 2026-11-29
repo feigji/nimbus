@@ -34,13 +34,18 @@ struct AboutView: View {
                     .padding(.top, 5)
 
                 // 正式产品简介（居中、与 KV 卡同宽 640）：不写口语化文案。
-                Text("Nimbus 是一款面向 macOS 的百度网盘桌面客户端，支持文件浏览与管理、下载与上传、分享链接转存、分享与回收站。应用采用双引擎架构：百度网盘开放平台 API 负责全盘文件操作，bdpan 命令行工具负责登录、转存与分享。本应用仅供个人使用，未上架 App Store。")
-                    .font(.system(size: 13.5))
-                    .foregroundColor(state.pal.muted)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(4)
-                    .frame(maxWidth: 640)
-                    .padding(.top, 16)
+                // 一句话太长，分成 3 个短段落分行显示（段间留白 8pt）。
+                VStack(spacing: 8) {
+                    Text("Nimbus 是一款面向 macOS 的百度网盘桌面客户端，支持文件浏览与管理、下载与上传、分享链接转存、分享与回收站。")
+                    Text("应用采用双引擎架构：百度网盘开放平台 API 负责全盘文件操作，bdpan 命令行工具负责登录、转存与分享。")
+                    Text("本应用仅供个人使用，未上架 App Store。")
+                }
+                .font(.system(size: 13.5))
+                .foregroundColor(state.pal.muted)
+                .multilineTextAlignment(.center)
+                .lineSpacing(4)
+                .frame(maxWidth: 640)
+                .padding(.top, 16)
 
                 VStack(spacing: 0) {
                     HStack {
@@ -79,7 +84,7 @@ struct AboutView: View {
                 }
                 // KV 卡定宽 640 居中（照设计稿 max-width:640px; margin:auto）：
                 // 定宽写在 .cardStyle 前面，否则背景只按内容宽、不撑到 640
-                //（同仪表盘两卡“定尺寸写在 cardStyle 前面”的修法）。
+                //（同首页两卡“定尺寸写在 cardStyle 前面”的修法）。
                 .frame(maxWidth: 640)
                 .cardStyle(state.pal, padding: 20)
                 .padding(.top, 22)

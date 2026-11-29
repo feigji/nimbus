@@ -725,16 +725,28 @@ final class TransferEngine: ObservableObject {
 
     /// 弹 NSSavePanel 让用户选保存位置（默认目录为默认下载目录）。
     /// 由 UI 层调用（例如用户每次点下载时）；引擎内部绝不自动弹框，
-    /// 以保持引擎可测试。用户取消返回 nil。
-    func promptSaveLocation(defaultName: String) -> URL? {
+    /// 以保持引擎可测试。用户取消时 completion 传 nil。
+    /// 弹出方式：旧版用 panel.runModal()——同步阻塞主线程，界面先冻住
+    /// 再“刷一下”弹出选择器，很突兀。改成 beginSheetModal（照
+    /// AppState.uploadFiles 的做法）：以 sheet 形式贴在 Nimbus 窗口上
+    /// 滑入滑出（系统自带动效），不阻塞主线程，选完后在 completion 里
+    /// 回调；找不到主窗口时才回退 runModal。签名从同步返回 URL?
+    /// 改成 completion 回调，调用方 AppState.downloadSelected 已同步改
+    /// 成链式回调（逐个弹框）。
+    func promptSaveLocation(defaultName: String, completion: @escaping (URL?) -> Void) {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = defaultName
         panel.directoryURL = Self.defaultDownloadDirectory()
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
         panel.message = "选择下载保存位置"
-        guard panel.runModal() == .OK else { return nil }
-        return panel.url
+        guard let window = NSApp.windows.first(where: { $0.title == "Nimbus" }) else {
+            completion(panel.runModal() == .OK ? panel.url : nil)
+            return
+        }
+        panel.beginSheetModal(for: window) { response in
+            completion(response == .OK ? panel.url : nil)
+        }
     }
 
     // -- 任务管理 --

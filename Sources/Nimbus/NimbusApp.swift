@@ -34,10 +34,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 window.minSize = NSSize(width: 980, height: 640)
                 window.isOpaque = false
                 window.backgroundColor = .clear
-                // hiddenTitleBar 后没有标题栏可拖：背景可拖动（按钮、
-                // 输入框等控件照常收点击，只有点在空白背景上拖动才移窗口），
-                // 否则窗口只能靠边缘拖、顶部拖不动。
-                window.isMovableByWindowBackground = true
+                // 红绿灯那一栏的颜色（截图里的浅紫色带）：.hiddenTitleBar 后
+                // 没开全尺寸内容区，内容从标题栏下方才开始，标题栏区域按
+                // 系统默认浅色绘制，与深色界面割裂。开透明标题栏 +
+                // fullSizeContentView，让深色背景从窗口顶一直延伸，
+                // 红绿灯直接画在深色界面上。不要改回 .titleBar（会丢圆角）。
+                window.titlebarAppearsTransparent = true
+                window.styleMask.insert(.fullSizeContentView)
+                // 三指滑动不了的根因：旧版 isMovableByWindowBackground = true，
+                // 整个窗口背景都能拖动，三指滑动也被当成拖窗口。改成 false，
+                // 只保留顶部一小条可拖：见下面的 DragHandleView（28pt 高、
+                // 通栏宽的透明 NSView，作顶栏的 .background），
+                // mouseDown 里调 window?.performDrag(with:)。
+                window.isMovableByWindowBackground = false
             }
             // 记住窗口位置：开着时恢复上次 frame（UserDefaults "windowFrame"）
             if UserDefaults.standard.object(forKey: "rememberWindowPosition") as? Bool ?? true,
@@ -73,5 +82,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+}
+
+/// 顶部拖拽手柄：28pt 高、通栏宽的透明 NSView，作顶栏的 .background
+///（见 RootView.TopBarView）。点空白处拖动窗口；按钮、输入框等控件
+/// 在它上面，点控件不受影响（控件先收到点击）；红绿灯按钮由系统画在
+/// 内容之上，不会被盖住。isMovableByWindowBackground 已关（false），
+/// 只有这里能拖顶栏，三指滑动/滚动不再被当成拖窗口。
+struct DragHandleView: NSViewRepresentable {
+    func makeNSView(context: Context) -> DragHandleNSView {
+        DragHandleNSView()
+    }
+
+    func updateNSView(_ nsView: DragHandleNSView, context: Context) {}
+}
+
+final class DragHandleNSView: NSView {
+    override func mouseDown(with event: NSEvent) {
+        window?.performDrag(with: event)
     }
 }

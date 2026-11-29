@@ -153,10 +153,10 @@ final class AppState: ObservableObject {
     /// 上传设置：单文件同时上传的分片数（1...8，默认 4）、分片大小 MB（4/8/16/32，默认 4）。
     @Published var uploadParallelism: Int = 4
     @Published var uploadChunkSizeMB: Int = 4
-    /// 已进入 done 的上传任务 id（上传完成检测用，避免同一任务重复触发仪表盘刷新）。
+    /// 已进入 done 的上传任务 id（上传完成检测用，避免同一任务重复触发首页刷新）。
     private var seenUploadDoneIds: Set<UUID> = []
     private var cancellables = Set<AnyCancellable>()
-    /// 文件操作成功后待刷新的仪表盘（下一轮文件列表回来后立即刷，不等 30 秒定时器）
+    /// 文件操作成功后待刷新的首页（下一轮文件列表回来后立即刷，不等 30 秒定时器）
     private var dashRefreshPending = false
     private var accountRefreshPending = false
 
@@ -182,7 +182,7 @@ final class AppState: ObservableObject {
         uploadEngine.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }.store(in: &cancellables)
-        // 上传任务完成时也触发现有仪表盘刷新机制（与文件操作成功后一致）：
+        // 上传任务完成时也触发现有首页刷新机制（与文件操作成功后一致）：
         // 检测到任务首次进入 done 即置 dashRefreshPending 并刷新文件列表，
         // 列表回来后 applyList 按现有逻辑刷 quota，不另起定时器。
         // 注意：$tasks 在任务变化后才发出（objectWillChange 在变化前发出，
@@ -454,15 +454,13 @@ final class AppState: ObservableObject {
                 let xe = lastXQuotaError
                 lastXQuotaError = nil
                 // bdpan quota 成功不等于容量能显示：storageNumbers() 从
-                // quotaBd 里解析 /data/total 与 /data/used，解析不到（返回
-                // 形态与预期不符）时 total 为 0、返回 nil；旧版这里只清
-                // quotaError、不报错，仪表盘就永远停在“容量读取中…”。
-                // 现在解析不到就如实报出来，不再静默。
+                // quotaBd 里按 total_bytes → total 的顺序解析（见 storageNumbers
+                // 注释）；解析不到（返回形态与预期不符）时如实报出来，不再静默。
                 if storageNumbers() == nil {
                     if let xe {
-                        quotaError = "全盘 API 容量查询失败：\(xe)；bdpan 返回的容量数据无法解析"
+                        quotaError = "全盘 API 容量查询失败：\(xe)；bdpan 容量数据无法解析（data 里没有 total_bytes/total 字段）"
                     } else {
-                        quotaError = "bdpan 返回的容量数据无法解析（total 缺失）"
+                        quotaError = "bdpan 容量数据无法解析（data 里没有 total_bytes/total 字段）"
                     }
                 }
                 if accountRefreshPending {
@@ -541,7 +539,7 @@ final class AppState: ObservableObject {
                 tSourceDir = ""
                 tResult = msg.isEmpty ? "转存成功，已清空。" : "\(msg) 已清空。"
                 fLoaded = false
-                // 转存改了网盘内容：下次文件列表回来后立即刷仪表盘，不等 30 秒定时器。
+                // 转存改了网盘内容：下次文件列表回来后立即刷首页，不等 30 秒定时器。
                 dashRefreshPending = true
                 accountRefreshPending = true
             case .failure(let e):
@@ -624,10 +622,10 @@ final class AppState: ObservableObject {
                 } else {
                     // bdpan 已有数：容量照常显示，不报全盘 API 的错。
                     // 但 bdpan 的数若解析不出来（storageNumbers 仍为 nil），
-                    // 仪表盘会一直“容量读取中…”：这时如实报全盘 API 的失败，
-                    // 不再静默。
+                    // 首页会一直“容量读取中…”：这时如实报全盘 API 的失败
+                    // 与 bdpan 解析失败的字段原因，不再静默。
                     if storageNumbers() == nil {
-                        quotaError = "全盘 API 容量查询失败：\(e)；bdpan 也没有可用容量数据"
+                        quotaError = "全盘 API 容量查询失败：\(e)；bdpan 容量数据无法解析（data 里没有 total_bytes/total 字段）"
                     }
                     if accountRefreshPending {
                         accountRefreshPending = false
@@ -663,7 +661,7 @@ final class AppState: ObservableObject {
                     renameBuf = nil
                     deleteArmed = false
                     clearSelection()
-                    // 文件变了：列表回来后立即刷仪表盘 quota/账号，不等定时器。
+                    // 文件变了：列表回来后立即刷首页 quota/账号，不等定时器。
                     dashRefreshPending = true
                     accountRefreshPending = true
                     refreshFiles()
@@ -671,7 +669,10 @@ final class AppState: ObservableObject {
                     rMsg = msg
                     rClearArmed = false
                     rLoaded = false
-                    send(.xRecycleList, "正在加载回收站")
+                    // 恢复/删除/清空后的重载必须用 sendForce：普通 send 的
+                    // busy 守卫会在正忙时把这次请求丢掉，列表就停在旧数据
+                    // （进入页面时已是 sendForce，这里保持一致）。
+                    sendForce(.xRecycleList, "正在加载回收站")
                 default: break
                 }
             case .failure(let e):
@@ -725,7 +726,7 @@ final class AppState: ObservableObject {
             fItems = items
             fLoaded = true
             fMsg = ""
-            // 文件操作刚成功：列表已回，立即刷仪表盘 quota（不等 30 秒定时器）。
+            // 文件操作刚成功：列表已回，立即刷首页 quota（不等 30 秒定时器）。
             if dashRefreshPending {
                 dashRefreshPending = false
                 refreshQuota()
@@ -885,10 +886,11 @@ final class AppState: ObservableObject {
     }
 
     /// 容量刷新：有全盘 API token 时优先走全盘 API quota
-    ///（GET /rest/2.0/xpan/nas?method=quota，返回 total/used，全盘口径），
-    /// 失败时 handle(.xQuota) 再 fallback 到 bdpan quota；无 token 时直接走 bdpan。
-    /// send() 有 busy 守卫：正忙时这次请求会被直接丢掉（仪表盘 30 秒定时器、
-    /// 切回仪表盘、文件操作后刷新都可能撞上忙时），旧版丢了就丢了、不补发，
+    ///（主路 GET https://pan.baidu.com/api/quota，顶层 total/used；
+    /// 失败时 XpanClient.quota() 内部回退 /xpan/nas?method=quota，
+    /// 再失败 handle(.xQuota) 才 fallback 到 bdpan quota；无 token 时直接走 bdpan）。
+    /// send() 有 busy 守卫：正忙时这次请求会被直接丢掉（首页 30 秒定时器、
+    /// 切回首页、文件操作后刷新都可能撞上忙时），旧版丢了就丢了、不补发，
     /// 容量可能一直停在“读取中”。现在忙时 2 秒后重试一次（只排一个重试），
     /// 仍忙就等下一次定时器/手动“重新读取”，不无限排队。
     func refreshQuota() {
@@ -956,6 +958,9 @@ final class AppState: ObservableObject {
     /// 玻璃操作条 / 右键菜单：下载选中文件。
     /// 每个文件先弹 NSSavePanel 让用户选保存位置（默认 ~/Downloads 或设置里的下载目录），
     /// 取消即停；选好后进传输引擎并跳到传输页。文件夹跳过（不能整文件夹下载）。
+    /// 选框是 sheet（见 TransferEngine.promptSaveLocation）：同步返回改成
+    /// completion 回调，多文件时逐个链式弹框（前一个选完/取消后再弹下一个），
+    /// 不在循环里一次全弹。
     func downloadSelected() {
         let entries = selectedEntries().filter { !$0.isDir }
         if entries.isEmpty {
@@ -963,16 +968,24 @@ final class AppState: ObservableObject {
             return
         }
         var started = 0
-        for e in entries {
-            guard let url = transferEngine.promptSaveLocation(defaultName: e.name) else { break }
-            transferEngine.start(entry: e, saveURL: url)
-            started += 1
+        func promptNext(_ idx: Int) {
+            guard idx < entries.count else {
+                if started > 0 {
+                    fMsg = ""
+                    logActivity("开始下载 \(started) 个文件")
+                    gotoPage(.tasks)
+                }
+                return
+            }
+            let e = entries[idx]
+            transferEngine.promptSaveLocation(defaultName: e.name) { url in
+                guard let url else { return } // 取消即停，不再弹下一个
+                self.transferEngine.start(entry: e, saveURL: url)
+                started += 1
+                promptNext(idx + 1)
+            }
         }
-        if started > 0 {
-            fMsg = ""
-            logActivity("开始下载 \(started) 个文件")
-            gotoPage(.tasks)
-        }
+        promptNext(0)
     }
 
     /// 空白处右键：上传文件。正式用 NSOpenPanel 选本地文件（多选），
@@ -982,7 +995,7 @@ final class AppState: ObservableObject {
     /// destDir 直接用当前目录 fCur（全盘模式与 bdpan 区模式相同，
     /// 引擎先试直接上传到目标目录，无权时自动回退到 /apps/bdpan/
     /// 中转再归位（未经真机验证））；上传进传输页
-    /// 任务列表，完成后经 uploadEngine tasks 变化触发仪表盘刷新。
+    /// 任务列表，完成后经 uploadEngine tasks 变化触发首页刷新。
     /// 面板取消则什么都不做。不做假演示任务。
     /// 弹出方式：旧版用 panel.runModal()——同步阻塞主线程，界面先冻住
     /// 再“刷一下”弹出选择器，很突兀。改成 beginSheetModal：以 sheet
@@ -1097,7 +1110,7 @@ final class AppState: ObservableObject {
         case .recycle:
             // 每次进入回收站都重新拉取（不要只拉一次：删/恢复后回来要看到最新数据）。
             // 用 sendForce：send 的 busy 守卫会在正忙时把这次请求丢掉，而
-            // 回收站页没有任何重试——用户切进来正好撞上仪表盘 quota/whoami
+            // 回收站页没有任何重试——用户切进来正好撞上首页 quota/whoami
             // 在跑时，页面就一直空白、无转圈、无报错（“回收站还是没读到”
             // 的根因）。引擎队列本身是串行的，sendForce 只排队、不并行。
             if hasToken {
@@ -1114,12 +1127,30 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// bdpan quota 的返回是 JSON 信封 {"code":0,"data":{…}}（Engine.commonArgs
+    /// 给 bdpan 加了 --json）。data 里的字段名按 baidu-drive skill 文档
+    /// v1.7.7（要求 bdpan 3.8.9+，用户是 3.9.0）是 total_bytes / used_bytes /
+    /// free_bytes / usage_percent 及 total_display 等，**不是** total / used——
+    /// 旧版只读 /data/total 与 /data/used，永远解析不到，这就是“bdpan 也
+    /// 没有可用容量数据”的根因。按顺序尝试：data.total_bytes → data.total →
+    /// 顶层 total_bytes → 顶层 total（used 同理），兼容两种字段名。
     func storageNumbers() -> (UInt64, UInt64)? {
         if let q = xQuota { return q }
         guard let q = quotaBd else { return nil }
-        let total = ju64(jptr(q, "/data/total"))
-        let used = ju64(jptr(q, "/data/used"))
-        return total > 0 ? (total, used) : nil
+        func pick(_ paths: [String]) -> UInt64? {
+            for p in paths {
+                if jnum(jptr(q, p)) != nil {
+                    let v = ju64(jptr(q, p))
+                    if v > 0 { return v }
+                }
+            }
+            return nil
+        }
+        guard let total = pick(["/data/total_bytes", "/data/total",
+                                "/total_bytes", "/total"]) else { return nil }
+        let used = pick(["/data/used_bytes", "/data/used",
+                         "/used_bytes", "/used"]) ?? 0
+        return (total, used)
     }
 
     var whoamiAuthed: Bool {

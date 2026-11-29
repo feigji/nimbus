@@ -197,6 +197,43 @@ struct GlassBackground: NSViewRepresentable {
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
 }
 
+/// 分享图标：按设计稿 index-v7.html:387（与 732 行 CI.share 同款）
+/// 原样画的三圆点连线，不用 SF Symbol 的 square.and.arrow.up。
+/// viewBox 0 0 24 24，stroke=currentColor，stroke-width=2，
+/// stroke-linecap=round；圆 (6,12,r2.6)、(17.5,5.5,r2.6)、
+/// (17.5,18.5,r2.6)；连线 M8.3 10.8l7-4 与 M8.3 13.2l7 4。
+/// 按 size/24 缩放绘制，默认 15pt，与操作条其他图标同一尺寸、
+/// 同一描边风格、同一颜色（用前景色描边）。
+struct ShareIconView: View {
+    var size: CGFloat = 15
+
+    var body: some View {
+        let s = size / 24
+        ZStack {
+            Path { p in
+                p.move(to: CGPoint(x: 8.3 * s, y: 10.8 * s))
+                p.addLine(to: CGPoint(x: 15.3 * s, y: 6.8 * s))
+                p.move(to: CGPoint(x: 8.3 * s, y: 13.2 * s))
+                p.addLine(to: CGPoint(x: 15.3 * s, y: 17.2 * s))
+            }
+            .stroke(lineWidth: 2 * s, lineCap: .round)
+            Circle()
+                .stroke(lineWidth: 2 * s)
+                .frame(width: 5.2 * s, height: 5.2 * s)
+                .position(x: 6 * s, y: 12 * s)
+            Circle()
+                .stroke(lineWidth: 2 * s)
+                .frame(width: 5.2 * s, height: 5.2 * s)
+                .position(x: 17.5 * s, y: 5.5 * s)
+            Circle()
+                .stroke(lineWidth: 2 * s)
+                .frame(width: 5.2 * s, height: 5.2 * s)
+                .position(x: 17.5 * s, y: 18.5 * s)
+        }
+        .frame(width: size, height: size)
+    }
+}
+
 struct GlassActionBar: View {
     @EnvironmentObject var state: AppState
     /// 当前悬停的操作条按钮（标题），nil = 无悬停。
@@ -207,7 +244,11 @@ struct GlassActionBar: View {
     private var single: Bool { state.selectedEntries().count == 1 }
 
     var body: some View {
-        HStack(spacing: 2) {
+        // 设计稿 .glassbar 的 CSS 尺寸是底线（gap 2px、内边距 8/20/8/10、
+        // 按钮 7/11、竖线高 20、关闭钮 28×28）；截图里条子显得太紧凑，
+        // 各项统一放大一档：间距 2→8、内边距 12/24/12/14、按钮 10/14、
+        // 竖线高 24、关闭钮 32×32。
+        HStack(spacing: 8) {
             Text("已选 \(state.selectedEntries().count) 项")
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundColor(.white)
@@ -215,7 +256,7 @@ struct GlassActionBar: View {
                 .padding(.trailing, 4)
             gbDivider
             gbButton("下载", "arrow.down") { state.downloadSelected() }
-            gbButton("分享", "square.and.arrow.up") { openShare() }
+            gbShareButton()
             gbButton("移动", "arrow.up.arrow.down") { state.openPickerForMove() }
             // 设计稿玻璃条只有 7 个按钮（下载/分享/移动/复制/重命名/详情/删除），
             // 没有“正文”；用户要求操作条再去掉“复制”与“正文”——两者只在
@@ -232,8 +273,8 @@ struct GlassActionBar: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.white.opacity(0.85))
-                    .frame(width: 28, height: 28)
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .frame(width: 32, height: 32)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .fill(Color.white.opacity(closeHovered ? 0.20 : 0.10)))
                     .contentShape(Rectangle())
             }
@@ -245,8 +286,9 @@ struct GlassActionBar: View {
         // 底是 .hudWindow 毛玻璃，上叠一层纵向渐变（白 .13 → .045 → .07，
         // 顶亮底暗，玻璃的“透亮”感就靠它）+ 上亮下暗的渐变描边（顶 .42、
         // 底 .10，照设计稿 border-top/bottom-color）+ 0 18px 42px 的投影。
-        // 圆角照设计稿是 999（胶囊），不是 22；内边距 8px 10px 8px 20px。
-        .padding(EdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 10))
+        // 圆角照设计稿是 999（胶囊），不是 22；内边距在设计稿 8/20/8/10
+        // 基础上放大一档：12/24/12/14（见本 struct 顶部注释）。
+        .padding(EdgeInsets(top: 12, leading: 24, bottom: 12, trailing: 14))
         .background(
             ZStack {
                 GlassBackground()
@@ -269,13 +311,14 @@ struct GlassActionBar: View {
         .shadow(color: .black.opacity(0.38), radius: 21, y: 9)
     }
 
-    /// 设计稿 .gb-div：1px 宽、20px 高的竖线，白 .22 + 右侧 1px 黑 .12 阴影。
+    /// 设计稿 .gb-div：1px 宽、24px 高的竖线（设计稿 20px，放大一档），
+    /// 白 .22 + 右侧 1px 黑 .12 阴影。
     private var gbDivider: some View {
         Rectangle()
             .fill(Color.white.opacity(0.22))
-            .frame(width: 1, height: 20)
+            .frame(width: 1, height: 24)
             .shadow(color: .black.opacity(0.12), radius: 0, x: 1, y: 0)
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 10)
     }
 
     private func gbButton(_ title: String, _ icon: String,
@@ -286,8 +329,9 @@ struct GlassActionBar: View {
             Label(title, systemImage: icon)
                 .font(.system(size: 13.5))
                 .foregroundColor(danger ? Palette.rgba(255, 122, 112) : .white.opacity(0.94))
-                .padding(.horizontal, 11)
-                .padding(.vertical, 7)
+                // 设计稿 .gb-btn 是 7/11，放大一档：10/14。
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
                 .background(RoundedRectangle(cornerRadius: 999, style: .continuous)
                     .fill(hovered
                           // 设计稿 .gb-btn.danger:hover 是 rgba(255,69,58,.18)，
@@ -301,6 +345,28 @@ struct GlassActionBar: View {
         .opacity(enabled ? 1 : 0.32)
         .onHover { hoveredButton = $0 ? title : nil }
         .hoverLift(hovered && enabled)
+    }
+
+    /// 分享按钮：不用 SF Symbol（square.and.arrow.up），用设计稿
+    /// index-v7.html:387 的三圆点连线图标（见 ShareIconView），
+    /// 其余样式与 gbButton 完全一致（同一尺寸、同一描边风格、同一颜色）。
+    private func gbShareButton() -> some View {
+        let hovered = hoveredButton == "分享"
+        return Button { openShare() } label: {
+            HStack(spacing: 6) {
+                ShareIconView(size: 15)
+                Text("分享")
+            }
+            .font(.system(size: 13.5))
+            .foregroundColor(.white.opacity(0.94))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(RoundedRectangle(cornerRadius: 999, style: .continuous)
+                .fill(hovered ? Color.white.opacity(0.14) : Color.white.opacity(0.08)))
+        }
+        .buttonStyle(.plain)
+        .onHover { hoveredButton = $0 ? "分享" : nil }
+        .hoverLift(hovered)
     }
 
     /// 分享：一次只支持一个文件（引擎 share 只接单路径）；多选时提示
@@ -342,7 +408,10 @@ struct RowContextMenu: View {
             Label("下载", systemImage: "arrow.down")
         }
         Button { selectThen { openShare() } } label: {
-            Label("分享", systemImage: "square.and.arrow.up")
+            HStack {
+                ShareIconView(size: 15)
+                Text("分享")
+            }
         }
         Button { selectThen { state.openPickerForMove() } } label: {
             Label("移动", systemImage: "arrow.up.arrow.down")
@@ -425,10 +494,13 @@ struct FilesGridView: View {
                     let hovered = hoveredId == e.id
                     VStack(spacing: 0) {
                         ZStack {
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            // 网格图标再改小（访达图标视图中档为参照）：
+                            // 图标块 56×56→44×44、FileGlyph 30→24、卡高 148→132；
+                            // 列表模式不动。
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
                                 .fill(state.pal.tile)
-                                .frame(width: 56, height: 56)
-                            FileGlyph(entry: e, size: 30)
+                                .frame(width: 44, height: 44)
+                            FileGlyph(entry: e, size: 24)
                             if !e.isDir {
                                 let ext = extOf(e.name)
                                 if !ext.isEmpty {
@@ -439,7 +511,7 @@ struct FilesGridView: View {
                                 }
                             }
                         }
-                        .padding(.top, 10)
+                        .padding(.top, 8)
                         Text(e.name)
                             .font(.system(size: 13))
                             .foregroundColor(state.pal.text)
@@ -451,10 +523,10 @@ struct FilesGridView: View {
                             .font(.system(size: 11.5))
                             .foregroundColor(state.pal.faint)
                             .padding(.top, 3)
-                            .padding(.bottom, 10)
+                            .padding(.bottom, 8)
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(height: 148)
+                    .frame(height: 132)
                     .background(RoundedRectangle(cornerRadius: 22, style: .continuous)
                         .fill(selected ? Palette.selFill
                               : (hovered ? state.pal.cardHover : state.pal.card)))

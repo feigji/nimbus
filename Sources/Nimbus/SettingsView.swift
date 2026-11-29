@@ -141,43 +141,45 @@ struct SettingsView: View {
                     state.dataSize = LocalStore.dataSize()
                 }
 
-                // 全盘 API 授权
+                // 全盘 API 授权：横向长条样式（通栏、收矮、标题+状态+按钮
+                // 横向排布一行），同页其他分组卡保持原样。
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("全盘 API 授权")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(state.pal.text)
-                    if state.hasToken {
-                        HStack(spacing: 6) {
-                            Text("状态")
-                                .font(.system(size: 14))
-                                .foregroundColor(state.pal.muted)
-                            Text("已连接")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundColor(state.pal.green)
-                            if !state.apiName.isEmpty {
-                                Text("· \(state.apiName)")
-                                    .font(.system(size: 14))
-                                    .foregroundColor(state.pal.muted)
+                    HStack(spacing: 12) {
+                        Text("全盘 API 授权")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(state.pal.text)
+                            .fixedSize()
+                        if state.hasToken {
+                            HStack(spacing: 6) {
+                                Text("已连接")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundColor(state.pal.green)
+                                if !state.apiName.isEmpty {
+                                    Text("· \(state.apiName)")
+                                        .font(.system(size: 14))
+                                        .foregroundColor(state.pal.muted)
+                                }
                             }
+                        } else {
+                            Text("未授权")
+                                .font(.system(size: 14))
+                                .foregroundColor(state.pal.gold)
                         }
-                        .padding(.top, 12)
-                        HStack(spacing: 12) {
+                        Spacer()
+                        if state.hasToken {
                             GhostButton(title: "重新校验", enabled: !busy) {
                                 state.send(.xUinfo, "正在校验全盘 API")
                             }
                             DangerButton(title: "清除授权", enabled: !busy) {
                                 state.send(.clearToken, "正在清除授权")
                             }
-                        }
-                        .padding(.top, 10)
-                    } else {
-                        HStack(spacing: 12) {
+                        } else {
                             SecureField("粘贴 access_token", text: $state.tokenInput)
                                 .textFieldStyle(.plain)
                                 .font(.system(size: 14))
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 9)
-                                .frame(maxWidth: 420)
+                                .frame(maxWidth: 320)
                                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(state.pal.inputBg))
                                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
                                     .strokeBorder(state.pal.inputStroke, lineWidth: 1))
@@ -187,16 +189,15 @@ struct SettingsView: View {
                                            "正在校验令牌")
                             }
                         }
-                        .padding(.top, 12)
                     }
                     if !state.tokenMsg.isEmpty {
                         Text(state.tokenMsg)
                             .font(.system(size: 13))
                             .foregroundColor(state.pal.muted)
-                            .padding(.top, 10)
+                            .padding(.top, 8)
                     }
                 }
-                .cardStyle(state.pal, padding: 20)
+                .cardStyle(state.pal, padding: 14)
                 .contentShape(Rectangle())
                 .onHover { hoveredCard = $0 ? "api" : nil }
                 .hoverLift(hoveredCard == "api")
@@ -266,9 +267,20 @@ struct SettingsView: View {
         panel.allowsMultipleSelection = false
         panel.directoryURL = TransferEngine.defaultDownloadDirectory()
         panel.message = "选择默认下载目录"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        TransferEngine.setDefaultDownloadDirectory(url)
-        downloadDirPath = url.path
+        // 同 promptSaveLocation：旧版 runModal 同步阻塞、弹出突兀，
+        // 改成 beginSheetModal 贴在 Nimbus 窗口上滑入滑出；
+        // 找不到主窗口时才回退 runModal。
+        guard let window = NSApp.windows.first(where: { $0.title == "Nimbus" }) else {
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            TransferEngine.setDefaultDownloadDirectory(url)
+            downloadDirPath = url.path
+            return
+        }
+        panel.beginSheetModal(for: window) { [self] response in
+            guard response == .OK, let url = panel.url else { return }
+            TransferEngine.setDefaultDownloadDirectory(url)
+            downloadDirPath = url.path
+        }
     }
 
     private func setLaunchAtLogin(_ on: Bool) {

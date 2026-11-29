@@ -6,7 +6,7 @@ struct DashboardView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                PageTitle(title: "仪表盘")
+                PageTitle(title: "首页")
 
                 HStack(alignment: .top, spacing: 16) {
                     storageCard
@@ -67,7 +67,7 @@ struct DashboardView: View {
             }
             .padding(EdgeInsets(top: 22, leading: 24, bottom: 24, trailing: 24))
         }
-        // 仪表盘动态刷新：每 30 秒轮换刷 quota / 账号；切走页面即停。
+        // 首页动态刷新：每 30 秒轮换刷 quota / 账号；切走页面即停。
         // 文件操作成功后不等定时器，由 AppState 在列表回来后立即刷（见 applyList）。
         .task {
             var tick = 0
@@ -247,7 +247,7 @@ private struct QuickCardView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             // 三张快捷卡等高：maxHeight:.infinity 写在 .cardStyle 前面，
-            // 让三张卡都撑到同行最高那张的高度（同仪表盘两卡的修法），
+            // 让三张卡都撑到同行最高那张的高度（同首页两卡的修法），
             // 内容顶部对齐。
             .frame(maxHeight: .infinity, alignment: .top)
             .cardStyle(state.pal, padding: 16)

@@ -14,7 +14,7 @@ func fmtSize(_ n: UInt64) -> String {
     return "\(n) B"
 }
 
-/// 仪表盘大号数字：返回 (数值, 单位)
+/// 首页大号数字：返回 (数值, 单位)
 func fmtSizeParts(_ n: UInt64) -> (String, String) {
     let kb = 1024.0
     let mb = kb * 1024
