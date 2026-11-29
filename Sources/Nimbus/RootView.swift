@@ -117,7 +117,10 @@ enum TrafficLightAction {
     }
 
     static func perform(_ kind: Int) {
-        guard let window = NSApp.shared.keyWindow ?? NSApp.shared.mainWindow else { return }
+        // NSApp 本身就是全局的 NSApplication 实例，没有 .shared，
+        // 直接用 NSApp.keyWindow（v0.4.15 run 53 编译错误就是这里
+        // 写了 NSApp.shared）。
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
         switch kind {
         case 0: window.close()
         case 1: window.miniaturize(nil)
@@ -247,11 +250,10 @@ struct SidebarView: View {
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(state.pal.stroke, lineWidth: 1))
         }
-        // 顶部留空给红绿灯：红绿灯由 configureNimbusWindow 自己摆在
-        // 左上角（约 8~20pt 高、12~64pt 宽，见 NimbusApp
-        // TrafficLightsView），内容顶到窗口边缘；品牌行顶到 18pt 会
-        // 压住红绿灯，照设计稿侧边栏的 traffic 行（设计稿里红绿灯占
-        // 一行）留 36pt，品牌行落到红绿灯下方。
+        // 顶部留空给红绿灯：红绿灯由 TrafficLightsOverlay 画在
+        // 左上角（约 8~20pt 高、12~64pt 宽），内容顶到窗口边缘；
+        // 品牌行顶到 18pt 会压住红绿灯，照设计稿侧边栏的 traffic 行
+        // （设计稿里红绿灯占一行）留 36pt，品牌行落到红绿灯下方。
         // 顶部 28pt 是拖拽手柄（DragHandleView，与顶栏同款）：无边框后
         // 标题栏没了，侧边栏顶上这块空白也要能拖窗口；手柄是 VStack
         // 的直接子项（不是 background），在侧边栏底色前面，能收到点击。
