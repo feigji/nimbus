@@ -16,7 +16,9 @@ struct NimbusApp: App {
         // RootView 的 clipShape 只能裁 SwiftUI 内容、裁不到它，
         // 所以顶栏永远是方的。改成 .hiddenTitleBar：标题栏隐藏，
         // 系统只保留左上角红绿灯（仍由系统画、可点），内容顶到窗口
-        // 边缘，再由 RootView 的 clipShape(12) 统一裁圆角；
+        // 边缘，再由 RootView 的 clipShape(28) 统一裁圆角（须与
+        // configureNimbusWindow 里 contentView 的 layer 圆角同值，
+        // 否则露出的是两处里较小的那个）；
         // 侧边栏顶部已留出红绿灯位置（见 SidebarView）。
         // 最小尺寸与可缩放行为不变（.contentMinSize + minSize 980×640）。
         .windowStyle(.hiddenTitleBar)

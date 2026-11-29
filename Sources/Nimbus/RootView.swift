@@ -38,14 +38,16 @@ struct RootView: View {
         .frame(minWidth: 980, idealWidth: 1180, minHeight: 640, idealHeight: 760)
         // 窗口圆角：窗口已是 .hiddenTitleBar（见 NimbusApp.swift），
         // 没有系统标题栏条可盖圆角；内容背景（BackgroundView / 侧边栏）
-        // 是方形铺满窗口的，在最外层裁成 17pt 连续圆角（从 12 提到 17，
-        // 接近 macOS 原生窗口的圆润感）。弹窗居中于窗口，
-        // 最宽 560pt、最小窗口 980×640 时离四角最近也有约 65pt（含 30pt
-        // 阴影），17pt 只裁四角 17pt 区域，不会裁到弹窗；窗口阴影由
-        // 系统画在窗框外，也不受影响。红绿灯在左上约 (12~76, 12~28)，
-        // 不在圆角裁切区内（圆角圆心 (17,17)，红绿灯离圆心 < 17pt），
-        // 不会被裁掉。
-        .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
+        // 是方形铺满窗口的，在最外层裁成 28pt 连续圆角（2026-11-30 用户
+        // 反馈圆角还是小：之前这里只裁 17pt，NimbusApp 里 contentView
+        // 的 layer 设了 28pt 也没用——SwiftUI 内容先被 clipShape 裁到
+        // 17pt，窗口实际露出来的就是 17pt；两处必须改成同一个数）。
+        // 弹窗居中于窗口，最宽 560pt、最小窗口 980×640 时离四角最近也
+        // 有约 65pt（含 30pt 阴影），28pt 只裁四角 28pt 区域，不会裁到
+        // 弹窗；窗口阴影由系统画在窗框外，也不受影响。红绿灯在左上约
+        // (12~76, 12~28)，圆角圆心 (28,28)，红绿灯离圆心 < 28pt，
+        // 不在圆角裁切区内，不会被裁掉。
+        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
         .preferredColorScheme(
             state.theme == .dark ? .dark : (state.theme == .light ? .light : nil)
         )
