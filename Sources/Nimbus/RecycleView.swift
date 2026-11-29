@@ -4,6 +4,8 @@ struct RecycleView: View {
     @EnvironmentObject var state: AppState
 
     private var busy: Bool { state.busy != nil }
+    /// 正在退场的行：先播 0.3 秒淡出 + 右移 + 高度收拢，播完再发请求
+    @State private var exiting: Set<String> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -50,6 +52,7 @@ struct RecycleView: View {
                     Text("回收站是空的。")
                         .font(.system(size: 14))
                         .foregroundColor(state.pal.muted)
+                        .transition(.opacity)
                 }
                 ScrollView {
                     LazyVStack(spacing: 2) {
@@ -77,16 +80,26 @@ struct RecycleView: View {
                                         .frame(maxWidth: 260, alignment: .trailing)
                                 }
                                 SmallButton(title: "恢复", enabled: !busy) {
-                                    state.send(.xRecycleRestore(fsids: [it.fsid]), "正在恢复")
+                                    exitThen(it) {
+                                        state.send(.xRecycleRestore(fsids: [it.fsid]), "正在恢复")
+                                    }
                                 }
                                 DangerButton(title: "彻底删除", enabled: !busy, compact: true) {
-                                    state.send(.xRecycleDelete(fsids: [it.fsid]), "正在彻底删除")
+                                    exitThen(it) {
+                                        state.send(.xRecycleDelete(fsids: [it.fsid]), "正在彻底删除")
+                                    }
                                 }
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 11)
+                            // 退场：淡出 + 右移 18px + 高度收拢（v6，.3s）
+                            .opacity(exiting.contains(it.id) ? 0 : 1)
+                            .offset(x: exiting.contains(it.id) ? 18 : 0)
+                            .frame(height: exiting.contains(it.id) ? 0 : nil)
+                            .clipped()
                         }
                     }
+                    .animation(.easeOut(duration: 0.3), value: exiting)
                 }
                 Text("回收站走全盘 API，与百度网盘官方回收站同一份数据。")
                     .font(.system(size: 12.5))
@@ -95,10 +108,22 @@ struct RecycleView: View {
             }
         }
         .padding(EdgeInsets(top: 22, leading: 24, bottom: 24, trailing: 24))
+        .animation(.easeOut(duration: 0.35), value: state.rItems.isEmpty)
         .onAppear {
             if state.hasToken && !state.rLoaded && state.busy == nil {
                 state.send(.xRecycleList, "正在加载回收站")
             }
+        }
+    }
+
+    /// 先播退场动画，0.3 秒后再发请求（列表回来后行才真正移除）
+    private func exitThen(_ item: FileEntry, action: @escaping () -> Void) {
+        guard !exiting.contains(item.id) else { return }
+        exiting.insert(item.id)
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            exiting.remove(item.id)
+            action()
         }
     }
 }
