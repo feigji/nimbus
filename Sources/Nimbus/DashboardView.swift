@@ -3,21 +3,27 @@ import SwiftUI
 struct DashboardView: View {
     @EnvironmentObject var state: AppState
 
+    /// 首页卡片统一间距：第一行、第二行、以及第一行 GeometryReader 里的
+    /// 宽度计算都用这同一个常量，保证任何窗口宽度下两行的缝都严格相等。
+    /// 之前两行代码里都写死 16、数字看着一样，但第一行宽度按 (w-16)*2/3
+    /// 手算、第二行靠 maxWidth 均分，实测截图里缝看着就是不一致——
+    /// 同一个常量 + 同一套算式，缝才真正统一。
+    private let cardGap: CGFloat = 16
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 PageTitle(title: "首页")
 
-                // 首页第一行与下面三张快捷卡整体对齐：存储卡占 2 列、账号卡占 1 列，
-                // 与快捷行的三等分断点完全重合。之前存储卡自适应、账号卡定宽 300，
-                // 断点与快捷行的三等分对不上，看着整体宽度不对齐。
+                // 第一行比例 11:9（容量窄 55%、账号宽 45%，用户明确要求）：
+                // 断点不再与快捷行三等分重合，以用户比例为准，不强求对齐。
                 // 总高 204 = 内容 168 + 上下各 18 内边距（见两卡的 .frame(height:168)）。
                 GeometryReader { geo in
-                    HStack(alignment: .top, spacing: 16) {
+                    HStack(alignment: .top, spacing: cardGap) {
                         storageCard
-                            .frame(width: (geo.size.width - 16) * 2 / 3)
+                            .frame(width: (geo.size.width - cardGap) * 11 / 20)
                         accountCard
-                            .frame(width: (geo.size.width - 16) * 1 / 3)
+                            .frame(width: (geo.size.width - cardGap) * 9 / 20)
                     }
                 }
                 .frame(height: 204)
@@ -28,7 +34,7 @@ struct DashboardView: View {
                     .foregroundColor(state.pal.faint)
                     .padding(EdgeInsets(top: 20, leading: 2, bottom: 10, trailing: 0))
 
-                HStack(alignment: .top, spacing: 16) {
+                HStack(alignment: .top, spacing: cardGap) {
                     quickCard(page: .files, icon: "folder.fill", title: "文件", desc: "浏览和管理网盘文件")
                     quickCard(page: .tasks, icon: "arrow.up.arrow.down", title: "传输", desc: "下载与上传任务")
                     quickCard(page: .transfer, icon: "tray.and.arrow.down.fill", title: "转存", desc: "把分享链接存进网盘")

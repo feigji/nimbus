@@ -29,24 +29,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         DispatchQueue.main.async {
+            // 只作第一遍尽力设置：窗口可能还没建出来（见下面 WindowAccessor
+            // 的注释），这一遍落空也不怕，真正的配置由 WindowAccessor 兜底。
             for window in NSApp.windows {
-                window.title = "Nimbus"
-                window.minSize = NSSize(width: 980, height: 640)
-                window.isOpaque = false
-                window.backgroundColor = .clear
-                // 红绿灯那一栏的颜色（截图里的浅紫色带）：.hiddenTitleBar 后
-                // 没开全尺寸内容区，内容从标题栏下方才开始，标题栏区域按
-                // 系统默认浅色绘制，与深色界面割裂。开透明标题栏 +
-                // fullSizeContentView，让深色背景从窗口顶一直延伸，
-                // 红绿灯直接画在深色界面上。不要改回 .titleBar（会丢圆角）。
-                window.titlebarAppearsTransparent = true
-                window.styleMask.insert(.fullSizeContentView)
-                // 三指滑动不了的根因：旧版 isMovableByWindowBackground = true，
-                // 整个窗口背景都能拖动，三指滑动也被当成拖窗口。改成 false，
-                // 只保留顶部一小条可拖：见下面的 DragHandleView（28pt 高、
-                // 通栏宽的透明 NSView，作顶栏的 .background），
-                // mouseDown 里调 window?.performDrag(with:)。
-                window.isMovableByWindowBackground = false
+                _ = configureNimbusWindow(window)
             }
             // 记住窗口位置：开着时恢复上次 frame（UserDefaults "windowFrame"）
             if UserDefaults.standard.object(forKey: "rememberWindowPosition") as? Bool ?? true,
@@ -82,6 +68,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+}
+
+/// 红绿灯修复（任务 7）：统一的窗口配置入口，AppDelegate 与 WindowAccessor
+/// 共用一处，避免两处逻辑分叉。返回 true 表示本次改动了至少一项（调用方
+/// 据此决定是否下一 runloop 再补设一次）。所有赋值都是幂等的：值已对时
+/// 不写，避免反复触发布局。关键两项：titlebarAppearsTransparent = true +
+/// styleMask 加入 .fullSizeContentView，让内容区从窗口顶开始、深色背景
+/// 一直延伸到红绿灯下方；再配 backgroundColor = .clear + isOpaque = false，
+/// 标题栏区域不再按系统默认浅色绘制（截图里的浅紫色带就是它）。
+/// 不要改回 .titleBar（会丢圆角）。isMovableByWindowBackground = false
+/// 是旧修法：三指滑动曾被当成拖窗口，拖动只留给顶栏 DragHandleView。
+/// 全部是 macOS 13 可用 API。
+@discardableResult
+func configureNimbusWindow(_ window: NSWindow) -> Bool {
+    var changed = false
+    if window.title != "Nimbus" { window.title = "Nimbus"; changed = true }
+    let minSize = NSSize(width: 980, height: 640)
+    if window.minSize != minSize { window.minSize = minSize; changed = true }
+    if window.isOpaque { window.isOpaque = false; changed = true }
+    if window.backgroundColor?.isEqual(NSColor.clear) != true {
+        window.backgroundColor = .clear; changed = true
+    }
+    if !window.titlebarAppearsTransparent {
+        window.titlebarAppearsTransparent = true; changed = true
+    }
+    if !window.styleMask.contains(.fullSizeContentView) {
+        window.styleMask.insert(.fullSizeContentView); changed = true
+    }
+    if window.isMovableByWindowBackground {
+        window.isMovableByWindowBackground = false; changed = true
+    }
+    return changed
+}
+
+/// 红绿灯修复（任务 7）：挂在视图层级里的窗口配置器（挂在 RootView 最外层）。
+/// 根因见下：AppDelegate 的 applicationDidFinishLaunching + DispatchQueue.main.async
+/// 遍历 NSApp.windows 不可靠——SwiftUI 的 WindowGroup 窗口是懒创建的，delegate
+/// 回调 + 一个 runloop 后窗口仍可能没建出来，循环遍历到空列表就静默什么都没做；
+/// 即使当时窗口已在，之后 SwiftUI 仍可能按自己的 .hiddenTitleBar 把窗口配置
+/// 改回默认，而 delegate 再也不会跑第二遍。结果就是 fullSizeContentView 从未
+/// 真正落到窗口上：内容区从标题栏下方才开始，BackgroundView 再黑也盖不到
+/// 标题栏那 28pt，系统按默认浅色画出一条浅紫色带，与深色界面割裂。
+/// WindowAccessor 不一样：它的 NSView 就长在真正的窗口内容层级里，
+/// view.window 非空当且仅当它已挂到真窗口上——不用再猜 NSApp.windows 里
+/// 哪一个是真窗口；viewDidMoveToWindow 在每次挂上（新建、换窗口）时由
+/// AppKit 保证调用，updateNSView 在每次 SwiftUI 重绘时重设一次，所以配置
+/// 一定落在真窗口上，且即使被改回去也会在下一次重绘时纠回来；再加一次
+/// 下一 runloop 的补设，盖住 SwiftUI 可能在同轮里后设置的默认值。
+/// macOS 13 可用 API（NSViewRepresentable + viewDidMoveToWindow）。
+struct WindowAccessorView: NSViewRepresentable {
+    func makeNSView(context: Context) -> WindowAccessorNSView {
+        WindowAccessorNSView()
+    }
+
+    func updateNSView(_ nsView: WindowAccessorNSView, context: Context) {
+        nsView.applyToWindow()
+    }
+}
+
+final class WindowAccessorNSView: NSView {
+    /// view.window 出现/变化时必调（AppKit 保证）：此时 window 就是 SwiftUI
+    /// 真正用的那个窗口。
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        applyToWindow()
+    }
+
+    func applyToWindow() {
+        guard let window = window else { return }
+        // 若本次改动了配置，下一 runloop 再补设一次；configure 是幂等的，
+        // 没改动时就是一次空检查，不会反复触发布局。
+        if configureNimbusWindow(window) {
+            DispatchQueue.main.async { [weak window] in
+                guard let window = window else { return }
+                _ = configureNimbusWindow(window)
+            }
+        }
     }
 }
 

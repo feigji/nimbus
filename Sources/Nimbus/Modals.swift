@@ -8,6 +8,7 @@ struct ModalsOverlay: View {
     private var anyOpen: Bool {
         state.shareModal.open || state.picker.open || state.contentModal.open
             || state.newFolderOpen || state.detailModal.open || state.noticeOpen
+            || state.renameBuf != nil
     }
 
     var body: some View {
@@ -43,6 +44,10 @@ struct ModalsOverlay: View {
                     NoticeModalView()
                         .transition(.opacity.combined(with: .offset(y: -14)))
                 }
+                if state.renameBuf != nil {
+                    RenameModalView()
+                        .transition(.opacity.combined(with: .offset(y: -14)))
+                }
             }
         }
         .animation(.easeOut(duration: 0.2), value: state.shareModal.open)
@@ -51,10 +56,13 @@ struct ModalsOverlay: View {
         .animation(.easeOut(duration: 0.2), value: state.newFolderOpen)
         .animation(.easeOut(duration: 0.2), value: state.detailModal.open)
         .animation(.easeOut(duration: 0.2), value: state.noticeOpen)
+        .animation(.easeOut(duration: 0.2), value: state.renameBuf != nil)
     }
 
     private func closeTop() {
-        if state.noticeOpen {
+        if state.renameBuf != nil {
+            state.renameBuf = nil
+        } else if state.noticeOpen {
             state.noticeOpen = false
         } else if state.detailModal.open {
             state.detailModal.open = false
@@ -213,6 +221,9 @@ struct ShareModalView: View {
                 Text(state.shareModal.msg)
                     .font(.system(size: 13))
                     .foregroundColor(state.pal.danger)
+                    // 错误文案在 Engine 侧已截成一行；这里再限 3 行兜底，
+                    // 防止未来某路长错误把弹窗撑爆（不再出现帮助文本 dump）。
+                    .lineLimit(3)
                     .padding(.top, 10)
             }
 
@@ -220,6 +231,128 @@ struct ShareModalView: View {
                 .font(.system(size: 12))
                 .foregroundColor(state.pal.faint)
                 .padding(.top, 12)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 改名小弹窗：居中 modal（标题“修改文件名”+ 输入框 + 取消/确定），
+// 不再用底部浮层（用户要求）。确定后走原来的 xRename 逻辑；删除确认
+// 保持底部浮层不变。输入框打开时默认选中主名部分（不含扩展名）。
+// ---------------------------------------------------------------------------
+
+struct RenameModalView: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        ModalCard(width: 380) {
+            ModalHeader(title: "修改文件名", subtitle: state.selectedEntry()?.name ?? "") {
+                state.renameBuf = nil
+            }
+            RenameTextField(
+                text: Binding(
+                    get: { state.renameBuf ?? "" },
+                    set: { state.renameBuf = $0 }
+                ),
+                onCommit: { confirm() },
+                onCancel: { state.renameBuf = nil }
+            )
+            .frame(height: 22)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(state.pal.inputBg))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(state.pal.inputStroke, lineWidth: 1))
+            .padding(.top, 16)
+            HStack(spacing: 12) {
+                PrimaryButton(title: "确定") { confirm() }
+                GhostButton(title: "取消") { state.renameBuf = nil }
+            }
+            .padding(.top, 16)
+        }
+    }
+
+    private func confirm() {
+        guard let entry = state.selectedEntry() else {
+            state.renameBuf = nil
+            return
+        }
+        let newName = (state.renameBuf ?? "").trimmingCharacters(in: .whitespaces)
+        if !newName.isEmpty && newName != entry.name {
+            if state.hasToken {
+                state.send(.xRename(path: entry.path, newName: newName), "正在修改")
+            } else {
+                state.fMsg = "修改需要全盘 API 授权（设置页）。"
+                state.renameBuf = nil
+            }
+        } else {
+            state.renameBuf = nil
+        }
+    }
+}
+
+/// 改名输入框：NSTextField 封装。SwiftUI TextField 在 macOS 13 上没有
+/// 选区 API，默认选中主名（不含扩展名）只能用 AppKit 这一层做：
+/// 打开后聚焦并把选区设到主名长度，方便直接改名；回车确定、Esc 取消。
+private struct RenameTextField: NSViewRepresentable {
+    @Binding var text: String
+    var onCommit: () -> Void
+    var onCancel: () -> Void
+
+    func makeNSView(context: Context) -> NSTextField {
+        let tf = NSTextField()
+        tf.delegate = context.coordinator
+        tf.isBordered = false
+        tf.backgroundColor = .clear
+        tf.font = .systemFont(ofSize: 14)
+        tf.focusRingType = .none
+        return tf
+    }
+
+    func updateNSView(_ nsView: NSTextField, context: Context) {
+        if nsView.stringValue != text { nsView.stringValue = text }
+        // 只在第一次出现时选一次主名（didSelect 守门，避免每次刷新重选）。
+        if !context.coordinator.didSelect {
+            context.coordinator.didSelect = true
+            DispatchQueue.main.async {
+                nsView.window?.makeFirstResponder(nsView)
+                let name = nsView.stringValue as NSString
+                let extLen = (nsView.stringValue as NSString).pathExtension.count
+                let stemLen = extLen > 0 ? name.length - extLen - 1 : name.length
+                nsView.currentEditor()?.selectedRange = NSRange(location: 0, length: max(stemLen, 0))
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(text: $text, onCommit: onCommit, onCancel: onCancel)
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var text: Binding<String>
+        var onCommit: () -> Void
+        var onCancel: () -> Void
+        var didSelect = false
+
+        init(text: Binding<String>, onCommit: @escaping () -> Void, onCancel: @escaping () -> Void) {
+            self.text = text
+            self.onCommit = onCommit
+            self.onCancel = onCancel
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            if let tf = obj.object as? NSTextField { text.wrappedValue = tf.stringValue }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                onCommit()
+                return true
+            }
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                onCancel()
+                return true
+            }
+            return false
         }
     }
 }
@@ -236,10 +369,9 @@ struct PickerModalView: View {
     /// 打开时由调用方设好的 picker.cur 初始化：转存“更改”时是当前 tDest，
     /// 移动/复制时是 "/"。未显式选中过时确认用所在位置（见 confirm）。
     @State private var selectedPath: String?
-    /// 待执行的单击（选中）：文件夹单击后等 0.25 秒再选中，
-    /// 其间来了双击就取消——避免双击进入时先闪一下选中态。
-    @State private var pendingSelect: DispatchWorkItem?
     /// 最近一次双击的时间（与转存行同理，防手势触发顺序颠倒导致误选中）。
+    /// 单击不再用 0.25 秒延迟的 DispatchWorkItem：高亮要立即响应，
+    /// 延迟 + 每次点都取消重排，是“要点好几下才切换”的主因之一。
     @State private var lastPickerDoubleTap = Date.distantPast
 
     /// 面包屑：当前目录写成“根目录 > apps > CloudDrive”，根目录显示为“根目录”。
@@ -322,19 +454,20 @@ struct PickerModalView: View {
                                 .strokeBorder(sel ? Palette.selStroke : Color.clear,
                                               lineWidth: 1)
                         )
+                        // 选中态平滑过渡：淡蓝填充/描边随 sel 渐变（0.2s easeOut），
+                        // 不再瞬切；只跟 sel 走，与外层按 picker.cur 的 0.24s
+                        // 切目录滑动过渡互不干扰（FilesView 同款做法）。
+                        .animation(.easeOut(duration: 0.2), value: sel)
                         .onTapGesture {
-                            pendingSelect?.cancel()
-                            let work = DispatchWorkItem {
-                                if Date().timeIntervalSince(self.lastPickerDoubleTap) > 0.3 {
+                            // 单击立即高亮：点下去马上 set，不等双击判定；
+                            // 双击进入时本就把该文件夹记为已选中，闪一下无妨。
+                            if Date().timeIntervalSince(self.lastPickerDoubleTap) > 0.3 {
+                                withAnimation(.easeOut(duration: 0.2)) {
                                     self.selectedPath = d.path
                                 }
                             }
-                            pendingSelect = work
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
                         }
                         .onTapGesture(count: 2) {
-                            pendingSelect?.cancel()
-                            pendingSelect = nil
                             lastPickerDoubleTap = Date()
                             selectedPath = d.path
                             state.picker.navDirection = 1

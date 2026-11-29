@@ -821,12 +821,19 @@ final class AppState: ObservableObject {
 
     func loadDir(_ target: ListTarget) {
         let cur = target == .picker ? picker.cur : fCur
+        // picker 加载走 sendForce：send() 的 busy 守卫会在正忙时把请求直接丢掉，
+        // 而调用方已把 picker.loaded 置 false、cur 改成新目录，丢了就一直停在
+        // “正在加载目录…”、要点好几下才进得去；sendForce 只进串行 engineQueue
+        // 排队、不并行（回收站 gotoPage 同款做法），文件列表仍走 send。
+        let force = target == .picker
         if tokenMode() {
-            send(.xList(dir: cur, target: target), "正在加载文件列表")
+            let job = Job.xList(dir: cur, target: target)
+            if force { sendForce(job, "正在加载文件列表") } else { send(job, "正在加载文件列表") }
         } else {
             var rel = cur.dropPrefix(BDPAN_ZONE) ?? ""
             while rel.hasPrefix("/") { rel.removeFirst() }
-            send(.lsBd(dir: rel, target: target), "正在加载文件列表")
+            let job = Job.lsBd(dir: rel, target: target)
+            if force { sendForce(job, "正在加载文件列表") } else { send(job, "正在加载文件列表") }
         }
     }
 

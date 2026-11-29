@@ -127,15 +127,9 @@ struct FilesView: View {
             .onChange(of: state.fSearch) { _ in pruneStaleSelection() }
             .onChange(of: state.fSearching) { _ in pruneStaleSelection() }
 
-            // 改名 / 删除确认：原来只在右侧 InspectorView 里有界面，删右栏后
-            // 若不补，操作条的“重命名 / 删除”只剩触发、点完没地方输入与确认。
-            // 改成底部浮层小面板（在操作条上方），逻辑照 InspectorView 原样搬过来；
-            // 两者可能同时出现，用 VStack 纵向叠放避免重叠。
+            // 删除确认：底部浮层小面板（改名已改成居中弹窗，见 Modals.swift
+            // RenameModalView；删除保持浮层不变）。
             VStack(spacing: 10) {
-                if state.renameBuf != nil {
-                    RenameEditorPanel()
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
                 if state.deleteArmed {
                     DeleteConfirmPanel()
                         .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -335,15 +329,18 @@ struct GlassActionBar: View {
                 .background(RoundedRectangle(cornerRadius: 999, style: .continuous)
                     .fill(hovered
                           // 设计稿 .gb-btn.danger:hover 是 rgba(255,69,58,.18)，
-                          // 不是旧版的 .46；普通悬停白 .14。
+                          // 不是旧版的 .46；普通悬停白 .14。平时完全透明无背景，
+                          // 悬停才显示半透明圆角背景（旧版白 0.08 常驻底看着怪）。
                           ? (danger ? Palette.rgba(255, 69, 58, 46) : Color.white.opacity(0.14))
-                          : Color.white.opacity(0.08)))
+                          : Color.clear))
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
         // 设计稿 .gb-btn.disabled 是 opacity .32，不是 .4。
         .opacity(enabled ? 1 : 0.32)
         .onHover { hoveredButton = $0 ? title : nil }
+        // 悬停背景 0.18s easeOut 淡入淡出（与关闭按钮、hoverLift 同一时长），不生硬出现。
+        .animation(.easeOut(duration: 0.18), value: hovered)
         .hoverLift(hovered && enabled)
     }
 
@@ -361,11 +358,14 @@ struct GlassActionBar: View {
             .foregroundColor(.white.opacity(0.94))
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
+            // 平时完全透明无背景，悬停才显示白 0.14 圆角背景（与 gbButton 一致）。
             .background(RoundedRectangle(cornerRadius: 999, style: .continuous)
-                .fill(hovered ? Color.white.opacity(0.14) : Color.white.opacity(0.08)))
+                .fill(hovered ? Color.white.opacity(0.14) : Color.clear))
         }
         .buttonStyle(.plain)
         .onHover { hoveredButton = $0 ? "分享" : nil }
+        // 悬停背景 0.18s easeOut 淡入淡出，不生硬出现。
+        .animation(.easeOut(duration: 0.18), value: hovered)
         .hoverLift(hovered)
     }
 
@@ -493,25 +493,12 @@ struct FilesGridView: View {
                     let selected = state.fSelected.contains(e.path)
                     let hovered = hoveredId == e.id
                     VStack(spacing: 0) {
-                        ZStack {
-                            // 网格图标再改小（访达图标视图中档为参照）：
-                            // 图标块 56×56→44×44、FileGlyph 30→24、卡高 148→132；
-                            // 列表模式不动。
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(state.pal.tile)
-                                .frame(width: 44, height: 44)
-                            FileGlyph(entry: e, size: 24)
-                            if !e.isDir {
-                                let ext = extOf(e.name)
-                                if !ext.isEmpty {
-                                    Text(ext.uppercased())
-                                        .font(.system(size: 9, weight: .bold))
-                                        .foregroundColor(Palette.rgba(16, 40, 80))
-                                        .offset(y: 6)
-                                }
-                            }
-                        }
-                        .padding(.top, 8)
+                        // 原生 Finder 图标自带类型外观：去掉色块底与扩展名叠字，
+                        // 只留 44×44 透明占位框（图标 24pt 居中）；卡片本身的
+                        // 选中/悬停背景不变。图标块 56×56→44×44、卡高 148→132。
+                        FileGlyph(entry: e, size: 24)
+                            .frame(width: 44, height: 44)
+                            .padding(.top, 8)
                         Text(e.name)
                             .font(.system(size: 13))
                             .foregroundColor(state.pal.text)
@@ -594,12 +581,9 @@ struct FilesListView: View {
                     let selected = state.fSelected.contains(e.path)
                     let hovered = hoveredId == e.id
                     HStack(spacing: 12) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(state.pal.tile)
-                                .frame(width: 36, height: 36)
-                            FileGlyph(entry: e, size: 18)
-                        }
+                        // 原生 Finder 图标：去掉色块底，只留 36×36 透明占位框（图标 18pt 居中）。
+                        FileGlyph(entry: e, size: 18)
+                            .frame(width: 36, height: 36)
                         Text(e.name)
                             .font(.system(size: 14))
                             .foregroundColor(state.pal.text)
@@ -661,50 +645,8 @@ struct FilesListView: View {
 // 逻辑照 InspectorView 原样搬过来；详情与多选汇总走 DetailModalView（Modals.swift）。
 // ---------------------------------------------------------------------------
 
-struct RenameEditorPanel: View {
-    @EnvironmentObject var state: AppState
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Text("修改")
-                .font(.system(size: 13))
-                .foregroundColor(state.pal.muted)
-            TextField("", text: Binding(
-                get: { state.renameBuf ?? "" },
-                set: { state.renameBuf = $0 }
-            ))
-            .textFieldStyle(.plain)
-            .font(.system(size: 14))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(state.pal.inputBg))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(state.pal.inputStroke, lineWidth: 1))
-            SmallButton(title: "保存") {
-                guard let entry = state.selectedEntry() else {
-                    state.renameBuf = nil
-                    return
-                }
-                let newName = (state.renameBuf ?? "").trimmingCharacters(in: .whitespaces)
-                if !newName.isEmpty && newName != entry.name {
-                    if state.hasToken {
-                        state.send(.xRename(path: entry.path, newName: newName), "正在修改")
-                    } else {
-                        state.fMsg = "修改需要全盘 API 授权（设置页）。"
-                        state.renameBuf = nil
-                    }
-                } else {
-                    state.renameBuf = nil
-                }
-            }
-            SmallButton(title: "取消") { state.renameBuf = nil }
-        }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(state.pal.card))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-            .strokeBorder(state.pal.stroke, lineWidth: 1))
-        .shadow(color: .black.opacity(0.3), radius: 16, y: 6)
-    }
-}
+// 改名已改成居中弹窗（见 Modals.swift RenameModalView），
+// 这里只剩删除确认浮层。
 
 struct DeleteConfirmPanel: View {
     @EnvironmentObject var state: AppState

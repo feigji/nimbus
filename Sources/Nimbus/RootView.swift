@@ -31,6 +31,10 @@ struct RootView: View {
 
             ModalsOverlay()
         }
+        // 红绿灯修复（任务 7）：WindowAccessor 挂在 RootView 最外层，不随
+        // 登录/主界面切换而卸载；它的 NSView 一进窗口就配好真窗口，
+        // 配置逻辑见 NimbusApp.swift 的 configureNimbusWindow。
+        .background(WindowAccessorView())
         .frame(minWidth: 980, idealWidth: 1180, minHeight: 640, idealHeight: 760)
         // 窗口圆角：窗口已是 .hiddenTitleBar（见 NimbusApp.swift），
         // 没有系统标题栏条可盖圆角；内容背景（BackgroundView / 侧边栏）

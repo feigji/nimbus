@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 // 调色板：数值照搬 Rust 版 dark_palette()/light_palette()（RGBA 未预乘）
 struct Palette {
@@ -379,39 +380,49 @@ struct PageTitle: View {
     }
 }
 
-/// 文件类型图标（SF Symbols，颜色照设计稿）
+/// 系统原生文件图标缓存：NSWorkspace 取图标涉及系统查询，同一扩展名只取一次
+///（LazyVGrid/LazyVStack 的 cell 会反复创建 FileGlyph，不缓存会重复取图标）。
+/// 缓存键按“文件夹 / 扩展名（小写）/ 无扩展名”区分，NSCache 线程安全。
+private enum NativeFileIcon {
+    private static let cache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 256
+        return c
+    }()
+
+    static func image(for entry: FileEntry) -> NSImage {
+        // 文件在网盘上不在本地，只能按扩展名/类型取系统图标，不能按本地路径取。
+        let key: String = entry.isDir ? "__folder__"
+            : (extOf(entry.name).isEmpty ? "__generic__" : extOf(entry.name))
+        if let hit = cache.object(forKey: key as NSString) { return hit }
+        let img: NSImage
+        if entry.isDir {
+            // 文件夹用系统原生蓝色文件夹图标（UTType.folder，macOS 11+，macOS 13 可用）。
+            img = NSWorkspace.shared.icon(for: .folder)
+        } else if !extOf(entry.name).isEmpty {
+            // 按扩展名取系统图标：图片/视频/文档/音频/压缩包等各有系统对应图标，
+            // 不是一个通用图标；未知扩展名时系统自动返回通用文档图标。
+            img = NSWorkspace.shared.icon(forFileType: extOf(entry.name))
+        } else {
+            // 无扩展名：取通用数据类型的系统图标（通用文档外观）。
+            img = NSWorkspace.shared.icon(for: .data)
+        }
+        cache.setObject(img, forKey: key as NSString)
+        return img
+    }
+}
+
+/// 文件类型图标：macOS 原生 Finder 图标（NSWorkspace 系统图标），不再用
+/// SF Symbol 画在色块上——色块底 + 叠字正是用户说的“长方形周边有大黑边”。
+/// 原生图标自带类型外观，尺寸沿用旧档位（网格 24pt、列表 18pt，不改大）。
 struct FileGlyph: View {
     let entry: FileEntry
     var size: CGFloat = 36
 
     var body: some View {
-        if entry.isDir {
-            Image(systemName: "folder.fill")
-                .font(.system(size: size * 0.92))
-                .foregroundColor(Palette.rgba(63, 157, 255))
-        } else {
-            switch classify(name: entry.name, category: entry.category, isDir: false) {
-            case 1:
-                Image(systemName: "film.fill")
-                    .font(.system(size: size * 0.8))
-                    .foregroundColor(Palette.rgba(255, 143, 171))
-            case 2:
-                Image(systemName: "music.note")
-                    .font(.system(size: size * 0.8))
-                    .foregroundColor(Palette.rgba(195, 155, 255))
-            case 3:
-                Image(systemName: "photo.fill")
-                    .font(.system(size: size * 0.8))
-                    .foregroundColor(Palette.rgba(61, 220, 132))
-            case 5:
-                Image(systemName: "archivebox.fill")
-                    .font(.system(size: size * 0.8))
-                    .foregroundColor(Palette.rgba(255, 179, 92))
-            default:
-                Image(systemName: "doc.fill")
-                    .font(.system(size: size * 0.88))
-                    .foregroundColor(Palette.rgba(124, 196, 255))
-            }
-        }
+        Image(nsImage: NativeFileIcon.image(for: entry))
+            .resizable()
+            .aspectRatio(contentMode: .fit)
+            .frame(width: size, height: size)
     }
 }

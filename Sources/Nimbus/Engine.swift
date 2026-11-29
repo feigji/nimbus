@@ -194,6 +194,28 @@ final class Engine {
         )
     }
 
+    /// bdpan 失败时常把 cobra 的 Usage/Flags/Global Flags 帮助全文打到 stderr；
+    /// runJSON 在 stdout 不是 JSON 时会把 stderr 原样当错误返回，弹窗就会 dump
+    /// 几十行帮助文本。修法：只留第一行实质错误（去空行、去 "Error: " 前缀、
+    /// 限长 300 字），截完为空给默认短提示。注意：只用于非 JSON 的 stderr/stdout
+    /// 兜底分支，JSON 信封里的 error 字段原样返回，不误伤正常 JSON 错误消息。
+    private static func shortBdpanError(_ text: String) -> String {
+        var s = text
+        // 从帮助段开头截断（cobra 用法说明从 "Usage:" 起，后面还跟 Flags/Global Flags）
+        for marker in ["\nUsage:", "\nFlags:", "\nGlobal Flags:"] {
+            if let r = s.range(of: marker) { s = String(s[..<r.lowerBound]) }
+        }
+        if s.hasPrefix("Usage:") { s = "" } // 整段就是帮助文本，没有实质错误行
+        let first = s.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty } ?? ""
+        var line = first
+        if let rest = line.dropPrefix("Error: ") { line = rest }
+        if line.isEmpty { return "bdpan 未返回有效的错误信息，请稍后重试" }
+        if line.count > 300 { line = String(line.prefix(300)) + "…" }
+        return line
+    }
+
     /// 运行 bdpan 并解析 JSON 输出（信封 {code,data,error} / 裸对象 / 数组统一处理）
     func runJSON(scene: String, args: [String]) -> Result<Any, String> {
         bdCalls.inc()
@@ -203,8 +225,8 @@ final class Engine {
         guard let data = stdout.data(using: .utf8),
               let v = try? JSONSerialization.jsonObject(with: data) else {
             let err = rawErr.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !err.isEmpty { return .failure(err) }
-            if !stdout.isEmpty { return .failure(stdout) }
+            if !err.isEmpty { return .failure(Self.shortBdpanError(err)) }
+            if !stdout.isEmpty { return .failure(Self.shortBdpanError(stdout)) }
             return .failure("bdpan 没有返回任何内容")
         }
         if let code = jnum(jval(v, "code"))?.int64Value {
@@ -274,7 +296,7 @@ final class Engine {
         }
         let v: Any
         switch runJSON(scene: "生成分享", args: ["share", rel, "--period", String(period)]) {
-        case .failure(let e): return .failure(e)
+        case .failure(let e): return .failure(shareErrorMessage(e, fullPath: fullPath))
         case .success(let val): v = val
         }
         var link = jstr(v, "link")
@@ -285,6 +307,28 @@ final class Engine {
             return .failure("没有取到分享链接，请稍后重试。")
         }
         return .success((link, pwd))
+    }
+
+    /// errno 20013 的处理（照官方 baidu-drive skill 的 share 处置流程）：
+    /// 20013 = 权限不足，当前应用无接口权限（go-bdpan 错误码表；skill 要求 share
+    /// 报 20013 时先用 ls 确认分享路径是否已被删除，路径仍在就是服务端授权问题，
+    /// 保留错误 ID 反馈排查）。本次报错发生在 bdpan 启动时的根目录初始化
+    /// （mkdir check → file list），在 share 参数生效之前；且 doShare 在调 bdpan
+    /// 前已用 xpan 建好中转目录并复制成功，中转目录缺失不是原因——根因在 bdpan
+    /// 闭源 CLI 自身的接口授权与百度服务端，Nimbus 侧修不了，只能按 skill 流程
+    /// 诊断后给一行可操作的中文提示，不把原始报错直接甩给用户。
+    /// - 分享文件还在 → 服务端授权问题，提示稍后重试或向百度反馈；
+    /// - 分享文件已不在 → 提示文件已被删或移走，重新选文件。
+    private func shareErrorMessage(_ e: String, fullPath: String) -> String {
+        guard e.contains("20013") else { return e }
+        // bdpan 实际分享的路径：bdpan 区文件是 fullPath 本身，全盘文件是中转区里的副本
+        let sharedDir = fullPath.hasPrefix(BDPAN_ZONE + "/") ? parentPath(fullPath) : SHARE_RELAY_DIR
+        if case .success(let x) = xpan(),
+           let items = try? x.list(sharedDir),
+           !items.contains(where: { $0.name == baseName(fullPath) }) {
+            return "分享失败：文件已被删除或移走，请重新选择文件再分享。"
+        }
+        return "分享失败：百度服务端拒绝了请求（errno 20013，应用无分享接口权限），请稍后重试，或向百度反馈排查授权问题。"
     }
 
     /// 转存复合流程：bdpan transfer 落 bdpan 区 → 需要时用全盘 API move 归位。
