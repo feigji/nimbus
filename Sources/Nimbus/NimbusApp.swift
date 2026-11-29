@@ -100,6 +100,21 @@ func configureNimbusWindow(_ window: NSWindow) -> Bool {
     if window.isMovableByWindowBackground {
         window.isMovableByWindowBackground = false; changed = true
     }
+    // 整个窗口外层圆角（2026-11-29 用户要求：按苹果的来、再大再圆润，
+    // 包括红绿灯那一侧）：系统标题栏窗口默认只有约 10pt 圆角；本窗口
+    // 已是透明底（isOpaque=false、backgroundColor=.clear）+ 内容铺满
+    // 标题栏，所以直接给内容视图的 layer 设圆角并裁剪，四个角一起变圆。
+    // 取 20pt：比系统默认大一倍，红绿灯按钮（左上角约 20pt 处）仍在
+    // 裁剪圆弧内，不会被切掉；窗口阴影仍按系统轮廓画，几乎看不出差别。
+    if let contentView = window.contentView {
+        contentView.wantsLayer = true
+        if contentView.layer?.cornerRadius != 20 {
+            contentView.layer?.cornerRadius = 20; changed = true
+        }
+        if contentView.layer?.masksToBounds != true {
+            contentView.layer?.masksToBounds = true; changed = true
+        }
+    }
     return changed
 }
 
