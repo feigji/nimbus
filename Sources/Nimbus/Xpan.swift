@@ -812,8 +812,13 @@ final class XpanClient {
     //   清空 = 先列表取全部 fsid，再 delete
 
     func recycleList() throws -> [FileEntry] {
-        // 与 list 调用惯例一致：显式带 start=0&limit=1000（不带时服务端
-        // 用默认分页，回收站项目多时可能只回一部分）。
+        // 接口已核对（2026-11-29）：GET https://pan.baidu.com/rest/2.0/xpan/file
+        // ?method=listrecycle&start=0&limit=1000，返回 {"errno":0,"list":[...]}，
+        // 每项含 fs_id/path/server_filename/size/server_mtime/server_ctime/isdir
+        // 及 remaining_time——与 holys/baidu-pcs 的 ListRecycleResponse
+        // （List []*File `json:"list"`）及 Ruby baidu-sdk 的 listrecycle
+        // （GET /file，method=listrecycle，start/limit）一致；"list" 键没错，
+        // errno 由 get→check 校验，非 0 即抛 Fail（含 errno），不会静默吞错。
         let v = try get("/file", [("method", "listrecycle"),
                                   ("start", "0"), ("limit", "1000")])
         return XpanClient.parseItems(v)
@@ -858,10 +863,15 @@ final class XpanClient {
                 } else {
                     fsid = ""
                 }
-                let name = (jval(it, "server_filename") as? String)
-                    ?? (jval(it, "filename") as? String) ?? ""
+                // 文件名：listrecycle 的项未必带 server_filename（PCS 的
+                // File 结构只有 path/size/fs_id/isdir 等字段），没名字时
+                // 用 path 的末段兜底，否则整行名字空白、看起来像没数据。
+                // path 先算：name 的兜底要用到它。
                 let path = (jval(it, "path") as? String)
                     ?? (jval(it, "absolute_path") as? String) ?? ""
+                var name = (jval(it, "server_filename") as? String)
+                    ?? (jval(it, "filename") as? String) ?? ""
+                if name.isEmpty { name = baseName(path) }
                 out.append(FileEntry(
                     fsid: fsid,
                     name: name,

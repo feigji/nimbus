@@ -23,7 +23,9 @@ struct AboutView: View {
                         .font(.system(size: 38))
                         .foregroundColor(.white)
                 }
-                .padding(.top, 30)
+                // 关于页顶部间距：容器本身没有 top padding，实际顶部就是这里
+                // 的 30；与其他页统一从 30 改成 10（左右 24、下边 24 不变）。
+                .padding(.top, 10)
                 Text("Nimbus")
                     .font(.system(size: 21, weight: .bold))
                     .foregroundColor(state.pal.text)

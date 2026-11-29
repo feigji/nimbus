@@ -90,7 +90,8 @@ struct TasksView: View {
                     }
                 }
             }
-            .padding(EdgeInsets(top: 22, leading: 24, bottom: 24, trailing: 24))
+            // 各页整体往上提：内容区顶部内边距 22→10（左右 24、下边 24 不变）。
+            .padding(EdgeInsets(top: 10, leading: 24, bottom: 24, trailing: 24))
         }
         .animation(.easeOut(duration: 0.3), value: allTasks.isEmpty)
         .animation(.easeOut(duration: 0.3), value: recordTasks.isEmpty)

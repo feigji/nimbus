@@ -686,8 +686,14 @@ final class AppState: ObservableObject {
             switch r {
             case .success(let items):
                 rItems = items
+                // 根因之一（2026-11-29 回收站无数据）：旧版成功时不清 rMsg，
+                // 失败时不清 rItems——一次失败的文案/一次成功后的旧数据会
+                // 一直残留，页面无法反映最新一次请求的结果，“失败”和“空”
+                // 在界面上长一个样；成功必须清错、失败必须清旧数据。
+                rMsg = ""
                 rLoaded = true
             case .failure(let e):
+                rItems = []
                 rMsg = "回收站加载失败：\(e)"
                 rLoaded = true
             }
@@ -1110,6 +1116,18 @@ final class AppState: ObservableObject {
         return items
     }
 
+    /// 回收站重载（gotoPage / RecycleView.onAppear / 刷新按钮共用）：
+    /// 先把 rLoaded 置 false、清掉旧 rMsg 再发请求——旧版只发请求不重置
+    /// 状态，重进页面时仍显示上次结果、没有“正在加载”态；若上次是失败，
+    /// 旧错文案还会一直挂在页上（见 handle(.xRecycleList) 注释）。
+    /// 旧数据 rItems 保留到新结果回来，加载时不闪空态。
+    func refreshRecycle() {
+        guard hasToken else { return }
+        rLoaded = false
+        rMsg = ""
+        sendForce(.xRecycleList, "正在加载回收站")
+    }
+
     /// 侧边栏切页（带 Rust 版的联动触发）
     func gotoPage(_ pg: Page) {
         page = pg
@@ -1120,9 +1138,7 @@ final class AppState: ObservableObject {
             // 回收站页没有任何重试——用户切进来正好撞上首页 quota/whoami
             // 在跑时，页面就一直空白、无转圈、无报错（“回收站还是没读到”
             // 的根因）。引擎队列本身是串行的，sendForce 只排队、不并行。
-            if hasToken {
-                sendForce(.xRecycleList, "正在加载回收站")
-            }
+            refreshRecycle()
         case .files:
             if !fLoaded { refreshFiles() }
         case .dash:

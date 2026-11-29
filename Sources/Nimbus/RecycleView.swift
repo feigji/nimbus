@@ -15,13 +15,13 @@ struct RecycleView: View {
                     .foregroundColor(state.pal.text)
                 Spacer()
                 SmallButton(title: "刷新") {
-                    state.rLoaded = false
-                    state.rMsg = ""
-                    state.sendForce(.xRecycleList, "正在加载回收站")
+                    state.refreshRecycle()
                 }
                 if state.rClearArmed {
                     DangerButton(title: "确认清空？", enabled: !busy, compact: true) {
-                        state.send(.xRecycleClear, "正在清空回收站")
+                        // 清空也用 sendForce：普通 send 在 busy 时会被静默丢掉，
+                        // 用户点了没反应、也没有任何提示（恢复/彻底删除同理）。
+                        state.sendForce(.xRecycleClear, "正在清空回收站")
                     }
                     SmallButton(title: "取消") { state.rClearArmed = false }
                 } else {
@@ -52,7 +52,17 @@ struct RecycleView: View {
                     .padding(.bottom, 8)
                 }
                 if !state.rMsg.isEmpty {
+                    // 失败原文（含 errno，见 XpanClient.check）：成功时 AppState
+                    // 已清掉 rMsg，这里只剩失败/操作失败两种可能，不会和空态混淆。
                     Text(state.rMsg)
+                        .font(.system(size: 13))
+                        .foregroundColor(state.pal.muted)
+                        .padding(.bottom, 8)
+                }
+                if state.rLoaded && !state.rItems.isEmpty && state.rMsg.isEmpty {
+                    // 成功带数据的凭证：接口已返回、共 N 项——加载成功/失败/
+                    // 空三种状态各有各的文案，不再只凭“有没有行”判断。
+                    Text("共 \(state.rItems.count) 项")
                         .font(.system(size: 13))
                         .foregroundColor(state.pal.muted)
                         .padding(.bottom, 8)
@@ -100,12 +110,14 @@ struct RecycleView: View {
                                 }
                                 SmallButton(title: "恢复", enabled: !busy) {
                                     exitThen(it) {
-                                        state.send(.xRecycleRestore(fsids: [it.fsid]), "正在恢复")
+                                        // 用 sendForce：恢复/彻底删除正撞上列表加载
+                                        // （busy 非空）时，普通 send 会被静默丢掉。
+                                        state.sendForce(.xRecycleRestore(fsids: [it.fsid]), "正在恢复")
                                     }
                                 }
                                 DangerButton(title: "彻底删除", enabled: !busy, compact: true) {
                                     exitThen(it) {
-                                        state.send(.xRecycleDelete(fsids: [it.fsid]), "正在彻底删除")
+                                        state.sendForce(.xRecycleDelete(fsids: [it.fsid]), "正在彻底删除")
                                     }
                                 }
                             }
@@ -126,14 +138,15 @@ struct RecycleView: View {
                     .padding(.top, 8)
             }
         }
-        .padding(EdgeInsets(top: 22, leading: 24, bottom: 24, trailing: 24))
+        .padding(EdgeInsets(top: 10, leading: 24, bottom: 24, trailing: 24))
         .animation(.easeOut(duration: 0.35), value: state.rItems.isEmpty)
         .onAppear {
             // 每次进入回收站页都重新拉取（不要只拉一次）。
-            // 用 sendForce：send 的 busy 守卫会丢请求，且本页无重试，
-            // 撞上忙时就一直空白（见 gotoPage 注释）。
-            if state.hasToken {
-                state.sendForce(.xRecycleList, "正在加载回收站")
+            // gotoPage(.recycle) 已发过一次；onAppear 是直接改 state.page
+            // 进来的兜底。busy 还是“正在加载回收站”说明 gotoPage 那次
+            // 请求正在跑，不再重复发（旧版两边各发一次，同样的请求跑两遍）。
+            if state.hasToken && state.busy != "正在加载回收站" {
+                state.refreshRecycle()
             }
         }
     }

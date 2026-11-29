@@ -202,7 +202,8 @@ struct TransferView: View {
                         .padding(.top, 10)
                 }
             }
-            .padding(EdgeInsets(top: 22, leading: 24, bottom: 24, trailing: 24))
+            // 各页整体往上提：内容区顶部内边距 22→10（左右 24、下边 24 不变）。
+            .padding(EdgeInsets(top: 10, leading: 24, bottom: 24, trailing: 24))
         }
         // 列表换了（浏览新链接 / 进子目录 / 回上级），待执行的延迟点选
         // 一律取消：不让旧列表的单击在新列表里勾选（见 toggleSelection）。

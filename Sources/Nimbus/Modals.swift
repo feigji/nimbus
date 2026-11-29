@@ -8,7 +8,7 @@ struct ModalsOverlay: View {
     private var anyOpen: Bool {
         state.shareModal.open || state.picker.open || state.contentModal.open
             || state.newFolderOpen || state.detailModal.open || state.noticeOpen
-            || state.renameBuf != nil
+            || state.renameBuf != nil || state.deleteArmed
     }
 
     var body: some View {
@@ -48,6 +48,10 @@ struct ModalsOverlay: View {
                     RenameModalView()
                         .transition(.opacity.combined(with: .offset(y: -14)))
                 }
+                if state.deleteArmed {
+                    DeleteModalView()
+                        .transition(.opacity.combined(with: .offset(y: -14)))
+                }
             }
         }
         .animation(.easeOut(duration: 0.2), value: state.shareModal.open)
@@ -57,11 +61,14 @@ struct ModalsOverlay: View {
         .animation(.easeOut(duration: 0.2), value: state.detailModal.open)
         .animation(.easeOut(duration: 0.2), value: state.noticeOpen)
         .animation(.easeOut(duration: 0.2), value: state.renameBuf != nil)
+        .animation(.easeOut(duration: 0.2), value: state.deleteArmed)
     }
 
     private func closeTop() {
         if state.renameBuf != nil {
             state.renameBuf = nil
+        } else if state.deleteArmed {
+            state.deleteArmed = false
         } else if state.noticeOpen {
             state.noticeOpen = false
         } else if state.detailModal.open {
@@ -238,7 +245,8 @@ struct ShareModalView: View {
 // ---------------------------------------------------------------------------
 // 改名小弹窗：居中 modal（标题“修改文件名”+ 输入框 + 取消/确定），
 // 不再用底部浮层（用户要求）。确定后走原来的 xRename 逻辑；删除确认
-// 保持底部浮层不变。输入框打开时默认选中主名部分（不含扩展名）。
+// 也已改成居中弹窗（DeleteModalView，下方），不再用底部浮层。
+// 输入框打开时默认选中主名部分（不含扩展名）。
 // ---------------------------------------------------------------------------
 
 struct RenameModalView: View {
@@ -287,6 +295,91 @@ struct RenameModalView: View {
         } else {
             state.renameBuf = nil
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 删除确认弹窗：居中 modal，和重命名弹窗同一套 ModalCard 样式（2026-11-29：
+// 原来是 FilesView 底部的 DeleteConfirmPanel 横条浮层，改成居中弹窗，
+// 旧浮层已删）。标题单选“删除文件”/多选“删除 N 个项目”，正文显示文件名
+//（多选列前 3 个名字，超出显示“等 N 个项目”）；确认走原有删除链路
+//（xDelete / bdRm，逻辑原样搬过来，不改），Esc/点遮罩/取消关闭。
+// ---------------------------------------------------------------------------
+
+struct DeleteModalView: View {
+    @EnvironmentObject var state: AppState
+
+    /// 当前选中的待删项（以列表里真实可见的选中为准）。
+    private var entries: [FileEntry] { state.selectedEntries() }
+
+    var body: some View {
+        ModalCard(width: 380) {
+            ModalHeader(
+                title: entries.count > 1 ? "删除 \(entries.count) 个项目" : "删除文件"
+            ) {
+                state.deleteArmed = false
+            }
+            deleteBody
+                .padding(.top, 14)
+            HStack(spacing: 12) {
+                DangerButton(title: "删除", enabled: state.busy == nil && !entries.isEmpty) {
+                    confirm()
+                }
+                GhostButton(title: "取消") { state.deleteArmed = false }
+                    // Esc 触发取消（macOS 13 可用；再加下面的 onExitCommand 兜底）。
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.top, 16)
+        }
+        // Esc 关闭兜底（macOS 13 可用；遮罩点按走 ModalsOverlay.closeTop）。
+        .onExitCommand { state.deleteArmed = false }
+    }
+
+    /// 正文：单选显示文件名；多选列前 3 个名字，超出显示“等 N 个项目”。
+    @ViewBuilder
+    private var deleteBody: some View {
+        if entries.count == 1, let name = entries.first?.name {
+            Text("确认删除「\(name)」？")
+                .font(.system(size: 14))
+                .foregroundColor(state.pal.text)
+        } else if entries.count > 1 {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(entries.prefix(3)), id: \.id) { e in
+                    Text("「\(e.name)」")
+                        .font(.system(size: 14))
+                        .foregroundColor(state.pal.text)
+                        .lineLimit(1)
+                }
+                if entries.count > 3 {
+                    Text("等 \(entries.count) 个项目")
+                        .font(.system(size: 13))
+                        .foregroundColor(state.pal.muted)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            Text("没有选中任何文件。")
+                .font(.system(size: 14))
+                .foregroundColor(state.pal.muted)
+        }
+    }
+
+    /// 确认删除：原 DeleteConfirmPanel 的链路原样搬过来，不改删除逻辑本身。
+    private func confirm() {
+        let paths = entries.map { $0.path }
+        guard !paths.isEmpty else {
+            state.deleteArmed = false
+            return
+        }
+        if state.hasToken {
+            state.send(.xDelete(paths: paths), "正在删除")
+        } else {
+            let rels = paths.compactMap { $0.dropPrefix("/apps/bdpan/") }
+            if !rels.isEmpty {
+                state.send(.bdRm(relPaths: rels), "正在删除")
+            }
+        }
+        state.deleteArmed = false
     }
 }
 

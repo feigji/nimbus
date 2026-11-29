@@ -131,22 +131,14 @@ struct FilesView: View {
                 .frame(maxHeight: .infinity)
                 .padding(.bottom, visibleSelected.isEmpty ? 0 : 64)
             }
-            .padding(EdgeInsets(top: 22, leading: 24, bottom: 18, trailing: 24))
+            // 内容区顶部内边距 22→10（2026-11-29：顶部留白太大，收紧；
+            // 左右 24、下边 18 不变）。
+            .padding(EdgeInsets(top: 10, leading: 24, bottom: 18, trailing: 24))
             .onAppear { pruneStaleSelection() }
             .onChange(of: state.fItems) { _ in pruneStaleSelection() }
             .onChange(of: state.fChip) { _ in pruneStaleSelection() }
             .onChange(of: state.fSearch) { _ in pruneStaleSelection() }
             .onChange(of: state.fSearching) { _ in pruneStaleSelection() }
-
-            // 删除确认：底部浮层小面板（改名已改成居中弹窗，见 Modals.swift
-            // RenameModalView；删除保持浮层不变）。
-            VStack(spacing: 10) {
-                if state.deleteArmed {
-                    DeleteConfirmPanel()
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
-            .padding(.bottom, 86)
 
             // 底部液态玻璃操作条：选中后浮出（v7 glassbar）
             if !visibleSelected.isEmpty {
@@ -496,40 +488,33 @@ struct FilesGridView: View {
                 ForEach(Array(state.filteredItems().enumerated()), id: \.element.id) { i, e in
                     let selected = state.fSelected.contains(e.path)
                     let hovered = hoveredId == e.id
-                    VStack(spacing: 0) {
-                        // 原生 Finder 图标自带类型外观：去掉色块底与扩展名叠字，
-                        // 只留 44×44 透明占位框（图标 24pt 居中）；卡片本身的
-                        // 选中/悬停背景不变。图标块 56×56→44×44、卡高 148→132。
+                    // 访达图标视图（2026-11-29）：去掉大卡片背景，图标直接落在
+                    // 页面背景上、名字在图标下方；选中只给淡底 + 1pt 淡蓝细边框
+                    //（沿用 Palette.selFill/selStroke），不整张深色卡；悬停只淡淡提亮。
+                    VStack(spacing: 6) {
+                        // 原生 Finder 图标自带类型外观：只留 44×44 透明占位框
+                        //（图标 24pt 居中），尺寸保持网格那档不变。
                         FileGlyph(entry: e, size: 24)
                             .frame(width: 44, height: 44)
-                            .padding(.top, 8)
                         Text(e.name)
                             .font(.system(size: 13))
                             .foregroundColor(state.pal.text)
                             .multilineTextAlignment(.center)
                             .lineLimit(2)
-                            .padding(.horizontal, 6)
-                            .padding(.top, 6)
+                            .padding(.horizontal, 4)
                         Text(e.isDir ? "文件夹" : fmtSize(e.size))
                             .font(.system(size: 11.5))
                             .foregroundColor(state.pal.faint)
-                            .padding(.top, 3)
-                            .padding(.bottom, 8)
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(height: 132)
-                    .background(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .padding(.vertical, 10)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(selected ? Palette.selFill
-                              : (hovered ? state.pal.cardHover : state.pal.card)))
-                    // 选中态（访达风轻量）：1pt 淡蓝描边 + 淡蓝填充 + 轻微阴影，
-                    // 不用旧版 2pt 纯蓝粗边框（设计稿 .fcard.sel 是 2px outline，
-                    // 用户明确要求淡一点）。未选中时描边是常规 stroke。
-                    .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .strokeBorder(selected ? Palette.selStroke : state.pal.stroke,
+                              : (hovered ? state.pal.cardHover : Color.clear)))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(selected ? Palette.selStroke : Color.clear,
                                       lineWidth: 1))
-                    .shadow(color: selected ? Palette.rgba(47, 123, 255, 38) : .clear,
-                            radius: 8, y: 3)
-                    // 选中切换平滑过渡：填充/描边/阴影随 selected 渐变
+                    // 选中切换平滑过渡：填充/描边随 selected 渐变
                     //（0.2s easeOut），不再“刷一下”瞬间跳变。selectItem
                     // 本身只有一次 Set 赋值、无网络与整页刷新，卡顿感
                     // 来自选中态没有动画，不是逻辑阻塞。
@@ -644,44 +629,7 @@ struct FilesListView: View {
     }
 }
 // ---------------------------------------------------------------------------
-// 改名 / 删除确认浮层：原来只在右侧 InspectorView 里有界面（任务 5 删右栏后，
-// 操作条的“重命名 / 删除”只剩触发、点完没地方输入与确认），改成底部浮层面板，
-// 逻辑照 InspectorView 原样搬过来；详情与多选汇总走 DetailModalView（Modals.swift）。
+// 删除确认已改成居中弹窗（见 Modals.swift DeleteModalView，与重命名弹窗
+// 同一套 ModalCard 样式）；底部浮层 DeleteConfirmPanel 已删，不要留两套。
+// 确认后走原有删除链路（xDelete / bdRm，见 DeleteModalView.confirm）。
 // ---------------------------------------------------------------------------
-
-// 改名已改成居中弹窗（见 Modals.swift RenameModalView），
-// 这里只剩删除确认浮层。
-
-struct DeleteConfirmPanel: View {
-    @EnvironmentObject var state: AppState
-
-    var body: some View {
-        HStack(spacing: 10) {
-            let n = state.selectedEntries().count
-            Text(n > 1 ? "确认删除选中的 \(n) 项？"
-                       : "确认删除「\(state.selectedEntry()?.name ?? "")」？")
-                .font(.system(size: 13))
-                .foregroundColor(state.pal.danger)
-            Spacer()
-            SmallButton(title: "确认删除") {
-                let paths = state.selectedEntries().map { $0.path }
-                if state.hasToken {
-                    state.send(.xDelete(paths: paths), "正在删除")
-                } else {
-                    let rels = paths.compactMap { $0.dropPrefix("/apps/bdpan/") }
-                    if !rels.isEmpty {
-                        state.send(.bdRm(relPaths: rels), "正在删除")
-                    }
-                }
-                state.deleteArmed = false
-            }
-            .disabled(state.busy != nil)
-            SmallButton(title: "取消") { state.deleteArmed = false }
-        }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(state.pal.card))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-            .strokeBorder(state.pal.dangerStroke, lineWidth: 1))
-        .shadow(color: .black.opacity(0.3), radius: 16, y: 6)
-    }
-}
