@@ -1,10 +1,15 @@
 import SwiftUI
 import AppKit
+import ObjectiveC
 
 @main
 struct NimbusApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var state = AppState()
+
+    init() {
+        enableNimbusKeyWindow()
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -69,6 +74,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+}
+
+/// 让无边框窗口能成为 key 窗口（2026-11-30）：删 .titled 后，
+/// NSWindow 默认 canBecomeKey/canBecomeMain 返回 false（没标题栏的窗口
+/// 默认不能成为 key 窗口），于是整个窗口按“非激活”渲染——设置页的
+/// 毛玻璃滑杆从蓝色变灰就是这个原因（标准 Slider 在非 key 窗口里是
+/// 灰的），搜索框、重命名输入框也收不到键盘输入；自定义红绿灯的点按
+/// 也可能被当成“先激活窗口”吞掉一次。SwiftUI 的 WindowGroup 不让换
+/// NSWindow 子类，所以把 NSWindow 的这两个 getter 换掉：标题是 Nimbus
+/// 的窗口返回 true，其余窗口走原实现。只换一次。
+/// 注意：滑杆本身的代码一个字没动（SettingsView 里就是普通 Slider），
+/// 变灰不是改了设置页，是删标题栏的连带反应。
+private func enableNimbusKeyWindow() {
+    struct Once { static var done = false }
+    guard !Once.done else { return }
+    Once.done = true
+    let cls: AnyClass = NSWindow.self
+    for sel in [#selector(getter: NSWindow.canBecomeKey),
+                #selector(getter: NSWindow.canBecomeMain)] {
+        guard let method = class_getInstanceMethod(cls, sel) else { continue }
+        let originalIMP = method_getImplementation(method)
+        let block: @convention(block) (AnyObject, Selector) -> Bool = { obj, _ in
+            if let window = obj as? NSWindow, window.title == "Nimbus" {
+                return true
+            }
+            typealias Fn = @convention(c) (AnyObject, Selector) -> Bool
+            let fn = unsafeBitCast(originalIMP, to: Fn.self)
+            return fn(obj, sel)
+        }
+        method_setImplementation(method, imp_implementationWithBlock(block))
     }
 }
 
