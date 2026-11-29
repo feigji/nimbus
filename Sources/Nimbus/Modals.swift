@@ -242,37 +242,26 @@ struct PickerModalView: View {
     /// 最近一次双击的时间（与转存行同理，防手势触发顺序颠倒导致误选中）。
     @State private var lastPickerDoubleTap = Date.distantPast
 
+    /// 面包屑：当前目录写成“根目录 > apps > CloudDrive”，根目录显示为“根目录”。
+    private var breadcrumb: String {
+        let parts = state.picker.cur.split(separator: "/").map(String.init)
+        return (["根目录"] + parts).joined(separator: " > ")
+    }
+
     var body: some View {
         ModalCard(width: 440) {
             ModalHeader(title: state.picker.forMove
-                        ? (state.picker.forCopy ? "复制到…" : "移动到…")
+                        ? (state.picker.forCopy ? "复制" : "移动")
                         : "选择存入位置") {
                 state.picker.open = false
             }
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text("所在位置：")
-                        .font(.system(size: 13))
-                        .foregroundColor(state.pal.muted)
-                    Text(state.picker.cur)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundColor(state.pal.text)
-                        .lineLimit(1)
-                }
-                HStack(spacing: 6) {
-                    Text("已选中：")
-                        .font(.system(size: 13))
-                        .foregroundColor(state.pal.muted)
-                    Text(selectedPath ?? state.picker.cur)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundColor(state.pal.accent)
-                        .lineLimit(1)
-                }
-                Text("单击 = 选中 · 双击 = 进入该文件夹")
-                    .font(.system(size: 12))
-                    .foregroundColor(state.pal.faint)
-            }
-            .padding(.top, 10)
+            // 标题下一行小字只写当前目录面包屑，不写“所在位置/已选中”等多余行。
+            Text(breadcrumb)
+                .font(.system(size: 12.5))
+                .foregroundColor(state.pal.muted)
+                .lineLimit(1)
+                .padding(.top, 10)
+            // 只有一个“上级”按钮（根目录/bdpan 区快捷按钮已去掉）。
             HStack(spacing: 8) {
                 SmallButton(title: "上级", enabled: state.picker.cur != "/") {
                     if state.picker.cur != "/" {
@@ -283,18 +272,6 @@ struct PickerModalView: View {
                         state.picker.loaded = false
                         state.loadDir(.picker)
                     }
-                }
-                SmallButton(title: "根目录") {
-                    state.picker.navDirection = -1
-                    state.picker.cur = "/"
-                    state.picker.loaded = false
-                    state.loadDir(.picker)
-                }
-                SmallButton(title: "bdpan 区") {
-                    state.picker.navDirection = -1
-                    state.picker.cur = BDPAN_ZONE
-                    state.picker.loaded = false
-                    state.loadDir(.picker)
                 }
             }
             .padding(.top, 8)
@@ -323,27 +300,27 @@ struct PickerModalView: View {
                         let sel = (selectedPath ?? state.picker.cur) == d.path
                         HStack(spacing: 10) {
                             Image(systemName: "folder.fill")
-                                .font(.system(size: 17))
+                                .font(.system(size: 14))
                                 .foregroundColor(state.pal.folder)
                             Text(d.name)
-                                .font(.system(size: 14))
+                                .font(.system(size: 12.5))
                                 .foregroundColor(state.pal.text)
                             Spacer()
                             Text("›")
-                                .font(.system(size: 13))
+                                .font(.system(size: 12))
                                 .foregroundColor(state.pal.faint)
                         }
                         .padding(.horizontal, 8)
-                        .frame(height: 40)
+                        .frame(height: 34)
                         .contentShape(Rectangle())
                         .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(sel ? Palette.rgba(47, 123, 255, 41) : Color.clear)
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(sel ? Palette.selFill : Color.clear)
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(sel ? Palette.rgba(47, 123, 255, 166) : Color.clear,
-                                              lineWidth: 1.5)
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(sel ? Palette.selStroke : Color.clear,
+                                              lineWidth: 1)
                         )
                         .onTapGesture {
                             pendingSelect?.cancel()
