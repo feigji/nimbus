@@ -285,14 +285,27 @@ struct GlassActionBar: View {
         // 底 .10，照设计稿 border-top/bottom-color）+ 0 18px 42px 的投影。
         // 圆角照设计稿是 999（胶囊），不是 22；内边距在设计稿 8/20/8/10
         // 基础上放大一档：12/24/12/14（见本 struct 顶部注释）。
+        // 浅色主题分支（2026-11-30 用户反馈）：这套配方是按深色底做的，
+        // 白渐变 + 白描边 + 白字，浅色底上白贴白，条子几乎看不见。
+        // 浅色时不换浅色条，改成深色玻璃条（底上叠黑 .66 再加一层白
+        // 亮面渐变，白字照旧）——跟 macOS 的 HUD 浮层一个做法，深色
+        // 条子在深浅两种底上都醒目；阴影也略加重。
         .padding(EdgeInsets(top: 12, leading: 24, bottom: 12, trailing: 14))
         .background(
             ZStack {
                 GlassBackground()
-                LinearGradient(
-                    colors: [Color.white.opacity(0.13), Color.white.opacity(0.045),
-                             Color.white.opacity(0.07)],
-                    startPoint: .top, endPoint: .bottom)
+                if state.dark {
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.13), Color.white.opacity(0.045),
+                                 Color.white.opacity(0.07)],
+                        startPoint: .top, endPoint: .bottom)
+                } else {
+                    Color.black.opacity(0.66)
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.12), Color.white.opacity(0.03),
+                                 Color.white.opacity(0.06)],
+                        startPoint: .top, endPoint: .bottom)
+                }
             }
             .clipShape(RoundedRectangle(cornerRadius: 999, style: .continuous))
         )
@@ -305,7 +318,8 @@ struct GlassActionBar: View {
                         startPoint: .top, endPoint: .bottom),
                     lineWidth: 1)
         )
-        .shadow(color: .black.opacity(0.38), radius: 21, y: 9)
+        .shadow(color: .black.opacity(state.dark ? 0.38 : 0.45),
+                radius: state.dark ? 21 : 24, y: state.dark ? 9 : 10)
     }
 
     /// 设计稿 .gb-div：1px 宽、24px 高的竖线（设计稿 20px，放大一档），
