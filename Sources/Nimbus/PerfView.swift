@@ -3,21 +3,53 @@ import SwiftUI
 struct PerfView: View {
     @EnvironmentObject var state: AppState
 
+    private var engine: TransferEngine { state.transferEngine }
+
+    /// 传输引擎是否正在跑任务（真实状态，非伪造进程数据）
+    private var transferRunning: Bool {
+        engine.tasks.contains { $0.status == .active && engine.isRunning(id: $0.id) }
+    }
+
+    private var transferActiveCount: Int {
+        engine.tasks.filter { $0.status == .active || $0.status == .paused }.count
+    }
+
+    private var transferDoneCount: Int {
+        engine.tasks.filter { $0.status == .done }.count
+    }
+
+    private var uploadEngine: UploadEngine { state.uploadEngine }
+
+    /// 上传引擎是否正在跑任务（真实状态，非伪造进程数据）
+    private var uploadRunning: Bool {
+        uploadEngine.tasks.contains { $0.status == .active && uploadEngine.isRunning(id: $0.id) }
+    }
+
+    private var uploadActiveCount: Int {
+        uploadEngine.tasks.filter { $0.status == .active || $0.status == .paused }.count
+    }
+
+    private var uptimeText: String {
+        fmtDuration(state.tick.timeIntervalSince(state.bootTime))
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                PageTitle(title: "性能", sub: "Nimbus 自己的资源占用 · 每秒刷新")
+                PageTitle(title: "性能", sub: "Nimbus 自己的资源占用 · 每 1.2 秒平滑刷新")
 
                 HStack(spacing: 16) {
                     VStack(alignment: .leading, spacing: 0) {
                         Text("CPU 占用")
                             .font(.system(size: 13))
                             .foregroundColor(state.pal.muted)
-                        Text(String(format: "%.1f%%", state.perfCPU))
+                        SmoothNumberText(value: state.perfCPU,
+                                         format: { String(format: "%.1f%%", $0) })
                             .font(.system(size: 30, weight: .bold))
                             .foregroundColor(state.pal.text)
                             .padding(.top, 4)
-                        Sparkline(values: state.perfCPUHist, maxV: 100)
+                            .animation(.easeOut(duration: 0.6), value: state.perfCPU)
+                        SmoothSparkline(values: state.perfCPUHist, maxV: 100)
                             .padding(.top, 12)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -27,12 +59,14 @@ struct PerfView: View {
                         Text("内存占用")
                             .font(.system(size: 13))
                             .foregroundColor(state.pal.muted)
-                        Text(String(format: "%.0f MB", state.perfMemMB))
+                        SmoothNumberText(value: state.perfMemMB,
+                                         format: { String(format: "%.0f MB", $0) })
                             .font(.system(size: 30, weight: .bold))
                             .foregroundColor(state.pal.text)
                             .padding(.top, 4)
-                        Sparkline(values: state.perfMemHist,
-                                  maxV: (state.perfMemHist.max() ?? 1) * 1.2)
+                            .animation(.easeOut(duration: 0.6), value: state.perfMemMB)
+                        SmoothSparkline(values: state.perfMemHist,
+                                        maxV: (state.perfMemHist.max() ?? 1) * 1.2)
                             .padding(.top, 12)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -42,11 +76,11 @@ struct PerfView: View {
                         Text("bdpan 引擎")
                             .font(.system(size: 13))
                             .foregroundColor(state.pal.muted)
-                        Text("空闲待命")
+                        Text(state.busy == nil ? "空闲待命" : "运行中")
                             .font(.system(size: 22, weight: .bold))
                             .foregroundColor(state.pal.text)
                             .padding(.top, 8)
-                        Text("仅在操作时唤起，平时不占资源")
+                        Text(state.busy == nil ? "仅在操作时唤起，平时不占资源" : "正在执行：\(state.busy ?? "")")
                             .font(.system(size: 12.5))
                             .foregroundColor(state.pal.muted)
                             .padding(.top, 8)
@@ -55,14 +89,49 @@ struct PerfView: View {
                     .cardStyle(state.pal, padding: 16)
                 }
 
+                // 子进程明细：四个逻辑引擎。bdpan 与传输/上传引擎不常驻独立进程，
+                // 其内存/CPU 记在主进程内，不伪造 OS 进程数据；只列真实调用计数与运行状态。
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("子进程明细")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(state.pal.text)
+                        .padding(.bottom, 8)
+                    EngineRow(header: true, name: "进程", role: "角色", status: "状态",
+                              mem: "内存", cpu: "CPU", calls: "本次调用", uptime: "累计运行时长",
+                              pal: state.pal)
+                    EngineRow(name: "Nimbus 主进程", role: "界面渲染、窗口与交互", status: "运行中",
+                              mem: String(format: "%.0f MB", state.perfMemMB),
+                              cpu: String(format: "%.1f%%", state.perfCPU),
+                              calls: "—", uptime: uptimeText, pal: state.pal)
+                    EngineRow(name: "传输引擎", role: "下载任务（进程内官方方式）",
+                              status: transferRunning ? "运行中" : "空闲待命",
+                              mem: "—", cpu: "—",
+                              calls: "\(engine.tasks.count) 个任务",
+                              uptime: uptimeText, pal: state.pal)
+                    EngineRow(name: "上传引擎", role: "上传任务（进程内官方方式）",
+                              status: uploadRunning ? "运行中" : "空闲待命",
+                              mem: "—", cpu: "—",
+                              calls: "\(uploadEngine.tasks.count) 个任务 · \(uploadActiveCount) 进行中",
+                              uptime: uptimeText, pal: state.pal)
+                    EngineRow(name: "bdpan 引擎", role: "文件浏览、转存与分享（官方 CLI，按需唤起）",
+                              status: state.busy == nil ? "空闲待命" : "运行中",
+                              mem: "—", cpu: "—",
+                              calls: "\(state.bdCalls) 次", uptime: "—", pal: state.pal)
+                    Text("bdpan 与传输/上传引擎不常驻独立进程：内存/CPU 记在主进程内，表中只列真实调用计数与运行状态；全盘 API 本次请求 \(state.apiCalls) 次。")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(state.pal.faint)
+                        .padding(.top, 10)
+                }
+                .cardStyle(state.pal, padding: 20)
+                .padding(.top, 14)
+
                 VStack(spacing: 0) {
                     KVRow(key: "界面进程内存", value: String(format: "%.0f MB", state.perfMemMB))
                     KVRow(key: "本次运行调用 bdpan 次数", value: "\(state.bdCalls) 次")
                     KVRow(key: "本次运行全盘 API 请求", value: "\(state.apiCalls) 次")
-                    KVRow(key: "本次运行已持续",
-                          value: String(format: "%.0f 秒", state.tick.timeIntervalSince(state.bootTime)))
-                    KVRow(key: "应用启动耗时（进程）",
-                          value: String(format: "%.1f 秒", state.tick.timeIntervalSince(state.bootTime)))
+                    KVRow(key: "传输引擎任务",
+                          value: "\(transferActiveCount) 进行中 · \(transferDoneCount) 已完成 · 共 \(engine.tasks.count) 个")
+                    KVRow(key: "本次运行已持续", value: uptimeText)
                 }
                 .cardStyle(state.pal, padding: 20)
                 .padding(.top, 14)
@@ -72,26 +141,135 @@ struct PerfView: View {
     }
 }
 
-/// 小折线（竖条版，与 Rust 版 sparkline 一致：最近样本靠右）
-struct Sparkline: View {
+/// 数字平滑显示：值变化时用 Animatable 在 0.6 秒内缓动收敛到目标值，不整块跳变。
+struct SmoothNumberText: View, Animatable {
+    var value: Double
+    var format: (Double) -> String
+
+    var animatableData: Double {
+        get { value }
+        set { value = newValue }
+    }
+
+    var body: some View {
+        Text(format(value))
+            .monospacedDigit()
+    }
+}
+
+private struct EngineRow: View {
+    var header = false
+    let name: String
+    let role: String
+    let status: String
+    let mem: String
+    let cpu: String
+    let calls: String
+    let uptime: String
+    let pal: Palette
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(name)
+                .font(.system(size: 13, weight: header ? .semibold : .regular))
+                .foregroundColor(header ? pal.faint : pal.text)
+                .frame(width: 110, alignment: .leading)
+                .lineLimit(1)
+            Text(role)
+                .font(.system(size: 12.5))
+                .foregroundColor(header ? pal.faint : pal.muted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .lineLimit(1)
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(status == "运行中" ? pal.green : pal.gold)
+                    .frame(width: 7, height: 7)
+                Text(status)
+                    .font(.system(size: 12.5))
+                    .foregroundColor(header ? pal.faint : pal.text)
+            }
+            .frame(width: 76, alignment: .leading)
+            Text(mem)
+                .font(.system(size: 12.5))
+                .foregroundColor(header ? pal.faint : pal.text)
+                .frame(width: 64, alignment: .trailing)
+                .monospacedDigit()
+            Text(cpu)
+                .font(.system(size: 12.5))
+                .foregroundColor(header ? pal.faint : pal.text)
+                .frame(width: 52, alignment: .trailing)
+                .monospacedDigit()
+            Text(calls)
+                .font(.system(size: 12.5))
+                .foregroundColor(header ? pal.faint : pal.text)
+                .frame(width: 76, alignment: .trailing)
+                .lineLimit(1)
+            Text(uptime)
+                .font(.system(size: 12.5))
+                .foregroundColor(header ? pal.faint : pal.text)
+                .frame(width: 86, alignment: .trailing)
+                .monospacedDigit()
+        }
+        .padding(.vertical, 8)
+    }
+}
+
+/// 平滑曲线（Catmull-Rom 转贝塞尔 + 渐变面积填充），最近样本靠右。
+/// 不再是竖条图。
+struct SmoothSparkline: View {
     @EnvironmentObject var state: AppState
     let values: [Double]
     let maxV: Double
 
+    private func points(in size: CGSize) -> [CGPoint] {
+        let n = 40
+        let vals = Array(values.suffix(n))
+        guard !vals.isEmpty else { return [] }
+        // 不足 40 点时左端补齐（从左侧进入），保持最近样本靠右。
+        let padded = Array(repeating: vals.first!, count: max(0, n - vals.count)) + vals
+        return padded.enumerated().map { (i, v) in
+            let x = size.width * CGFloat(i) / CGFloat(n - 1)
+            let frac = maxV > 0 ? min(max(v / maxV, 0.03), 1) : 0.03
+            return CGPoint(x: x, y: size.height * (1 - CGFloat(frac)))
+        }
+    }
+
+    /// Catmull-Rom 样条 → 三次贝塞尔路径
+    private func smoothPath(_ pts: [CGPoint], in size: CGSize) -> Path {
+        var path = Path()
+        guard pts.count >= 2 else { return path }
+        path.move(to: pts[0])
+        if pts.count == 2 {
+            path.addLine(to: pts[1])
+            return path
+        }
+        for i in 0..<(pts.count - 1) {
+            let p0 = pts[max(i - 1, 0)]
+            let p1 = pts[i]
+            let p2 = pts[i + 1]
+            let p3 = pts[min(i + 2, pts.count - 1)]
+            let c1 = CGPoint(x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6)
+            let c2 = CGPoint(x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6)
+            path.addCurve(to: p2, control1: c1, control2: c2)
+        }
+        return path
+    }
+
     var body: some View {
         GeometryReader { geo in
-            let n = max(values.count, 1)
-            let bw = geo.size.width / 40.0
-            ZStack(alignment: .bottomTrailing) {
-                ForEach(Array(values.enumerated()), id: \.offset) { (i, v) in
-                    let frac = maxV > 0 ? min(max(v / maxV, 0.03), 1) : 0.03
-                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(state.pal.accent)
-                        .frame(width: max(bw - 3, 1), height: geo.size.height * CGFloat(frac))
-                        .offset(x: -CGFloat(n - 1 - i) * bw)
-                }
+            let pts = points(in: geo.size)
+            if pts.count >= 2 {
+                let line = smoothPath(pts, in: geo.size)
+                // 面积填充
+                var area = line
+                area.addLine(to: CGPoint(x: geo.size.width, y: geo.size.height))
+                area.addLine(to: CGPoint(x: 0, y: geo.size.height))
+                area.closeSubpath()
+                area.fill(LinearGradient(
+                    colors: [state.pal.accent.opacity(0.25), state.pal.accent.opacity(0.02)],
+                    startPoint: .top, endPoint: .bottom))
+                line.stroke(state.pal.accent, lineWidth: 1.8)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
         }
         .frame(height: 44)
     }
