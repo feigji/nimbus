@@ -137,23 +137,21 @@ func configureNimbusWindow(_ window: NSWindow) -> Bool {
 /// 容器本身点透（hitTest 只认三个圆），不挡顶栏拖拽与侧边栏点击。
 private func ensureTrafficLights(_ window: NSWindow) {
     guard let contentView = window.contentView else { return }
-    let tag = 9001
     let holder: TrafficLightsView
-    if let existing = contentView.viewWithTag(tag) as? TrafficLightsView {
+    if let existing = contentView.subviews.first(where: { $0 is TrafficLightsView }) as? TrafficLightsView {
         holder = existing
     } else {
         holder = TrafficLightsView(frame: .zero)
-        holder.tag = tag
         holder.autoresizingMask = [.maxXMargin, .minYMargin]
         contentView.addSubview(holder)
     }
     holder.frame = NSRect(x: 0, y: contentView.bounds.height - 28, width: 76, height: 28)
     let specs: [(NSWindow.ButtonType, Int, CGFloat, NSColor, String, Selector)] = [
-        (.closeButton, 9010, 12, NSColor(red: 1.0, green: 0.373, blue: 0.341, alpha: 1), "×", #selector(TrafficLightsView.closeClicked)),
-        (.miniaturizeButton, 9011, 32, NSColor(red: 0.996, green: 0.737, blue: 0.180, alpha: 1), "−", #selector(TrafficLightsView.miniaturizeClicked)),
-        (.zoomButton, 9012, 52, NSColor(red: 0.157, green: 0.784, blue: 0.251, alpha: 1), "+", #selector(TrafficLightsView.zoomClicked)),
+        (.closeButton, 0, 12, NSColor(red: 1.0, green: 0.373, blue: 0.341, alpha: 1), "×", #selector(TrafficLightsView.closeClicked)),
+        (.miniaturizeButton, 1, 32, NSColor(red: 0.996, green: 0.737, blue: 0.180, alpha: 1), "−", #selector(TrafficLightsView.miniaturizeClicked)),
+        (.zoomButton, 2, 52, NSColor(red: 0.157, green: 0.784, blue: 0.251, alpha: 1), "+", #selector(TrafficLightsView.zoomClicked)),
     ]
-    for (type, btnTag, x, color, glyph, action) in specs {
+    for (type, kind, x, color, glyph, action) in specs {
         if let sys = window.standardWindowButton(type) {
             if sys.superview !== holder {
                 sys.removeFromSuperview()
@@ -161,9 +159,8 @@ private func ensureTrafficLights(_ window: NSWindow) {
                 sys.autoresizingMask = []
                 holder.addSubview(sys)
             }
-        } else if holder.viewWithTag(btnTag) == nil {
-            let btn = TrafficLightButton(color: color, glyph: glyph)
-            btn.tag = btnTag
+        } else if !holder.subviews.contains(where: { ($0 as? TrafficLightButton)?.kind == kind }) {
+            let btn = TrafficLightButton(color: color, glyph: glyph, kind: kind)
             btn.frame = NSRect(x: x, y: 8, width: 12, height: 12)
             btn.target = holder
             btn.action = action
@@ -189,9 +186,13 @@ final class TrafficLightsView: NSView {
 /// 自绘红绿灯圆（standardWindowButton 拿不到时才用）：12pt 圆，
 /// 悬停显示 ×/−/+ 字形（与系统一致）。
 final class TrafficLightButton: NSButton {
+    /// 0 = 关闭，1 = 最小化，2 = 缩放；ensureTrafficLights 靠它去重
+    /// （NSView.tag 在 Swift 里是只读的，不能用 tag 认钮）。
+    let kind: Int
     private let glyph: String
 
-    init(color: NSColor, glyph: String) {
+    init(color: NSColor, glyph: String, kind: Int) {
+        self.kind = kind
         self.glyph = glyph
         super.init(frame: NSRect(x: 0, y: 0, width: 12, height: 12))
         isBordered = false
