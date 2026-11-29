@@ -101,17 +101,19 @@ struct Palette {
         folder: rgba(47, 123, 255)
     )
 
-    /// 透明主题·深底（2026-11-30）：整窗一整块玻璃。字还是白的（跟系统
-    /// 深色走），侧边栏/卡片/输入框的底只剩约 7%（之前约 1/4，用户反馈
-    /// v0.4.16 看起来还是不透），桌面靠毛玻璃透上来；控件和字直接落
-    /// 在玻璃上。弹窗（modal）保持几乎不透，字多的地方不能透。
+    /// 透明主题·深底（2026-11-30）：整窗一整块纯透明玻璃，像系统标题栏
+    /// 那条一样——下面没有毛玻璃，桌面和后面的窗口直接透上来，字和控件
+    /// 落在上面。v0.4.16/17 的毛玻璃（NSVisualEffectView 的模糊）把后面
+    /// 的东西都糊成一片白，用户看起来就是不透；侧边栏/卡片的底也全清
+    /// 零，只留描边和悬停/选中态做反馈。弹窗（modal）保持几乎不透，
+    /// 字多的地方不能透。
     static let transparentDark = Palette(
         bgBase: rgba(38, 35, 46),
         glowBlue: rgba(64, 120, 220),
         glowPurple: rgba(150, 70, 160),
         glowTeal: rgba(50, 160, 140),
-        sidebar: rgba(20, 18, 26, 16),
-        card: rgba(16, 15, 22, 18),
+        sidebar: rgba(20, 18, 26, 0),
+        card: rgba(16, 15, 22, 0),
         cardHover: rgba(30, 29, 40, 45),
         tile: rgba(70, 110, 190, 60),
         stroke: rgba(255, 255, 255, 22),
@@ -123,9 +125,9 @@ struct Palette {
         danger: rgba(255, 107, 98),
         dangerBg: rgba(255, 69, 58, 30),
         dangerStroke: rgba(255, 69, 58, 89),
-        inputBg: rgba(12, 11, 18, 30),
+        inputBg: rgba(12, 11, 18, 0),
         inputStroke: rgba(255, 255, 255, 30),
-        segBg: rgba(255, 255, 255, 14),
+        segBg: rgba(255, 255, 255, 0),
         segOn: rgba(255, 255, 255, 36),
         hoverBg: rgba(255, 255, 255, 16),
         green: rgba(94, 234, 160),
@@ -135,14 +137,14 @@ struct Palette {
     )
 
     /// 透明主题·浅底（2026-11-30）：字是深色的（跟系统浅色走），
-    /// 侧边栏/卡片只剩约 7% 白底，其余同 transparentDark。
+    /// 侧边栏/卡片/输入框的底全清零，其余同 transparentDark。
     static let transparentLight = Palette(
         bgBase: rgba(228, 230, 238),
         glowBlue: rgba(140, 180, 255),
         glowPurple: rgba(210, 160, 230),
         glowTeal: rgba(150, 220, 200),
-        sidebar: rgba(255, 255, 255, 16),
-        card: rgba(255, 255, 255, 18),
+        sidebar: rgba(255, 255, 255, 0),
+        card: rgba(255, 255, 255, 0),
         cardHover: rgba(255, 255, 255, 45),
         tile: rgba(70, 110, 190, 40),
         stroke: rgba(30, 30, 60, 32),
@@ -154,9 +156,9 @@ struct Palette {
         danger: rgba(214, 48, 39),
         dangerBg: rgba(255, 69, 58, 20),
         dangerStroke: rgba(255, 69, 58, 70),
-        inputBg: rgba(255, 255, 255, 30),
+        inputBg: rgba(255, 255, 255, 0),
         inputStroke: rgba(30, 30, 60, 42),
-        segBg: rgba(30, 30, 60, 14),
+        segBg: rgba(30, 30, 60, 0),
         segOn: rgba(255, 255, 255, 120),
         hoverBg: rgba(30, 30, 60, 16),
         green: rgba(24, 150, 80),
@@ -194,14 +196,19 @@ struct BackgroundView: View {
     /// 毛玻璃程度 0.3...1.0（设置页滑杆）：NSVisualEffectView 的 material 没有数值化模糊强度，
     /// 这里用它缩放背景渐变与三团柔光的不透明度，值越大背景越实、毛玻璃感越弱。
     var glass: Double = 0.65
-    /// 透明主题（2026-11-30）：整窗一整块玻璃。渐变只留一点点底色
-    /// （0.06×glass，滑杆还能微调），柔光全关，桌面靠 NSVisualEffectView
-    /// 的模糊透上来；卡片/侧边栏的底在调色板里也只剩约 7%。
+    /// 透明主题（2026-11-30）：整窗纯透明，像系统标题栏那条一样——
+    /// 毛玻璃、渐变、柔光全关，桌面和后面的窗口直接透上来，字和控件
+    /// 落在上面。之前留着 NSVisualEffectView 的模糊，糊出来的是一片
+    /// 白，看着就是不透；标题栏那条之所以透，就是它下面没有这层模糊。
+    /// 深色/浅色主题不受影响，照旧是毛玻璃 + 渐变 + 柔光。
     var transparent: Bool = false
 
     var body: some View {
         ZStack {
-            VisualEffectView()
+            // 透明主题下不要毛玻璃视图：它一铺上，后面就只剩模糊的白。
+            if !transparent {
+                VisualEffectView()
+            }
             LinearGradient(
                 colors: dark
                     ? [Palette.rgba(58, 53, 66), Palette.rgba(43, 40, 51), Palette.rgba(35, 32, 40)]
@@ -209,7 +216,7 @@ struct BackgroundView: View {
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
-            .opacity(transparent ? 0.06 * glass : (dark ? 0.88 : 0.9) * (0.55 + 0.45 * glass))
+            .opacity(transparent ? 0 : (dark ? 0.88 : 0.9) * (0.55 + 0.45 * glass))
             GeometryReader { geo in
                 let w = geo.size.width
                 let h = geo.size.height
