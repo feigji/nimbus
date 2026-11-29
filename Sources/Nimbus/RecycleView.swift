@@ -1,0 +1,104 @@
+import SwiftUI
+
+struct RecycleView: View {
+    @EnvironmentObject var state: AppState
+
+    private var busy: Bool { state.busy != nil }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Text("回收站")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundColor(state.pal.text)
+                Text("百度网盘回收站 · 删除后保留 10 天（SVIP 更久）")
+                    .font(.system(size: 13))
+                    .foregroundColor(state.pal.muted)
+                Spacer()
+                SmallButton(title: "刷新") {
+                    state.rLoaded = false
+                    state.send(.xRecycleList, "正在加载回收站")
+                }
+                if state.rClearArmed {
+                    DangerButton(title: "确认清空？", enabled: !busy, compact: true) {
+                        state.send(.xRecycleClear, "正在清空回收站")
+                    }
+                    SmallButton(title: "取消") { state.rClearArmed = false }
+                } else {
+                    DangerButton(title: "清空回收站",
+                                 enabled: state.hasToken && !busy && !state.rItems.isEmpty,
+                                 compact: true) {
+                        state.rClearArmed = true
+                    }
+                }
+            }
+            .padding(.bottom, 14)
+
+            if !state.hasToken {
+                Text("回收站需要全盘 API 授权后才能使用，请到设置页粘贴 access_token。")
+                    .font(.system(size: 14))
+                    .foregroundColor(state.pal.gold)
+                Spacer()
+            } else {
+                if !state.rMsg.isEmpty {
+                    Text(state.rMsg)
+                        .font(.system(size: 13))
+                        .foregroundColor(state.pal.muted)
+                        .padding(.bottom, 8)
+                }
+                if state.rLoaded && state.rItems.isEmpty {
+                    Text("回收站是空的。")
+                        .font(.system(size: 14))
+                        .foregroundColor(state.pal.muted)
+                }
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(state.rItems) { it in
+                            HStack(spacing: 13) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .fill(state.pal.tile)
+                                        .frame(width: 36, height: 36)
+                                    FileGlyph(entry: it, size: 18)
+                                }
+                                Text(it.name)
+                                    .font(.system(size: 14))
+                                    .foregroundColor(state.pal.text)
+                                    .lineLimit(1)
+                                Spacer()
+                                Text(it.isDir ? "—" : fmtSize(it.size))
+                                    .font(.system(size: 12.5))
+                                    .foregroundColor(state.pal.faint)
+                                if !it.path.isEmpty {
+                                    Text("原位置 \(it.path)")
+                                        .font(.system(size: 12.5))
+                                        .foregroundColor(state.pal.faint)
+                                        .lineLimit(1)
+                                        .frame(maxWidth: 260, alignment: .trailing)
+                                }
+                                SmallButton(title: "恢复", enabled: !busy) {
+                                    state.send(.xRecycleRestore(fsids: [it.fsid]), "正在恢复")
+                                }
+                                DangerButton(title: "彻底删除", enabled: !busy, compact: true) {
+                                    state.send(.xRecycleDelete(fsids: [it.fsid]), "正在彻底删除")
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 11)
+                        }
+                    }
+                }
+                Text("回收站走全盘 API，与百度网盘官方回收站同一份数据。")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(state.pal.faint)
+                    .padding(.top, 8)
+            }
+        }
+        .padding(EdgeInsets(top: 22, leading: 24, bottom: 24, trailing: 24))
+        .onAppear {
+            if state.hasToken && !state.rLoaded && state.busy == nil {
+                state.send(.xRecycleList, "正在加载回收站")
+            }
+        }
+    }
+}

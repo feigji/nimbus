@@ -1,0 +1,182 @@
+import SwiftUI
+
+struct SettingsView: View {
+    @EnvironmentObject var state: AppState
+
+    private var busy: Bool { state.busy != nil }
+
+    private var themeSel: Binding<Int> {
+        Binding(
+            get: {
+                switch state.theme {
+                case .dark: return 0
+                case .light: return 1
+                case .system: return 2
+                }
+            },
+            set: { i in
+                state.theme = [.dark, .light, .system][i]
+                state.saveSettings()
+            }
+        )
+    }
+
+    private var periodSel: Binding<Int> {
+        let opts: [Int64] = [1, 7, 30, 0]
+        return Binding(
+            get: { opts.firstIndex(of: state.defaultPeriod) ?? 1 },
+            set: { i in
+                state.defaultPeriod = opts[i]
+                state.saveSettings()
+            }
+        )
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                PageTitle(title: "设置", sub: "界面、授权与本地缓存")
+
+                // 界面与偏好
+                VStack(spacing: 0) {
+                    settingRow(title: "界面风格", desc: "深色透明 / 浅色 / 跟随系统") {
+                        SegControl(labels: ["深色透明", "浅色", "跟随系统"], selection: themeSel)
+                    }
+                    Divider().opacity(0.4)
+                    settingRow(title: "默认分享有效期", desc: "生成分享链接时默认使用") {
+                        SegControl(labels: ["1 天", "7 天", "30 天", "永久"], selection: periodSel)
+                    }
+                    Divider().opacity(0.4)
+                    settingRow(title: "本地缓存",
+                               desc: "应用缓存目录 · 当前 \(fmtSize(state.cacheSize))") {
+                        GhostButton(title: "清理缓存") {
+                            let dir = LocalStore.cacheDir()
+                            if let entries = try? FileManager.default.contentsOfDirectory(
+                                at: dir, includingPropertiesForKeys: nil) {
+                                for e in entries {
+                                    try? FileManager.default.removeItem(at: e)
+                                }
+                            }
+                            state.cacheSize = LocalStore.dirSize(LocalStore.cacheDir())
+                        }
+                    }
+                }
+                .cardStyle(state.pal, padding: 20)
+
+                // 全盘 API 授权
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("全盘 API 授权")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(state.pal.text)
+                    Text("粘贴百度网盘开放平台的 access_token 后，可浏览全盘文件、使用回收站、转存归位与移动文件。令牌只保存在本机（~/Library/Application Support/BdPan/token.txt，权限 0600），不上传、不随应用分发。")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(state.pal.muted)
+                        .lineSpacing(3)
+                        .padding(.top, 6)
+                    if state.hasToken {
+                        HStack(spacing: 6) {
+                            Text("状态")
+                                .font(.system(size: 14))
+                                .foregroundColor(state.pal.muted)
+                            Text("已连接")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(state.pal.green)
+                            if !state.apiName.isEmpty {
+                                Text("· \(state.apiName)")
+                                    .font(.system(size: 14))
+                                    .foregroundColor(state.pal.muted)
+                            }
+                        }
+                        .padding(.top, 12)
+                        HStack(spacing: 12) {
+                            GhostButton(title: "重新校验", enabled: !busy) {
+                                state.send(.xUinfo, "正在校验全盘 API")
+                            }
+                            DangerButton(title: "清除授权", enabled: !busy) {
+                                state.send(.clearToken, "正在清除授权")
+                            }
+                        }
+                        .padding(.top, 10)
+                    } else {
+                        HStack(spacing: 12) {
+                            SecureField("粘贴 access_token", text: $state.tokenInput)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 14))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                                .frame(maxWidth: 420)
+                                .background(RoundedRectangle(cornerRadius: 10).fill(state.pal.inputBg))
+                                .overlay(RoundedRectangle(cornerRadius: 10)
+                                    .strokeBorder(state.pal.inputStroke, lineWidth: 1))
+                            PrimaryButton(title: "保存并校验",
+                                          enabled: !busy && !state.tokenInput.trimmingCharacters(in: .whitespaces).isEmpty) {
+                                state.send(.saveToken(token: state.tokenInput.trimmingCharacters(in: .whitespaces)),
+                                           "正在校验令牌")
+                            }
+                        }
+                        .padding(.top, 12)
+                    }
+                    if !state.tokenMsg.isEmpty {
+                        Text(state.tokenMsg)
+                            .font(.system(size: 13))
+                            .foregroundColor(state.pal.muted)
+                            .padding(.top, 10)
+                    }
+                }
+                .cardStyle(state.pal, padding: 20)
+                .padding(.top, 14)
+
+                // bdpan 账号
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("bdpan 账号")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(state.pal.text)
+                    if state.whoami != nil {
+                        VStack(spacing: 0) {
+                            KVRow(key: "账号", value: state.username.isEmpty ? "—" : state.username)
+                            KVRow(key: "会员", value: state.isSvip ? "SVIP" : "普通用户")
+                        }
+                        .padding(.top, 6)
+                    }
+                    if !state.logoutArmed {
+                        DangerButton(title: "退出登录", enabled: !busy) {
+                            state.logoutArmed = true
+                        }
+                        .padding(.top, 10)
+                    } else {
+                        HStack(spacing: 12) {
+                            Text("确认退出登录？退出后需要重新授权。")
+                                .font(.system(size: 14))
+                                .foregroundColor(state.pal.danger)
+                            DangerButton(title: "确认退出", enabled: !busy) {
+                                state.send(.logout, "正在退出登录")
+                            }
+                            SmallButton(title: "取消") { state.logoutArmed = false }
+                        }
+                        .padding(.top, 10)
+                    }
+                }
+                .cardStyle(state.pal, padding: 20)
+                .padding(.top, 14)
+            }
+            .padding(EdgeInsets(top: 22, leading: 24, bottom: 24, trailing: 24))
+        }
+    }
+
+    private func settingRow<Content: View>(title: String, desc: String,
+                                           @ViewBuilder control: () -> Content) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 14.5))
+                    .foregroundColor(state.pal.text)
+                Text(desc)
+                    .font(.system(size: 12.5))
+                    .foregroundColor(state.pal.faint)
+            }
+            Spacer()
+            control()
+        }
+        .padding(.vertical, 13)
+    }
+}

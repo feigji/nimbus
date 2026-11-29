@@ -1,0 +1,391 @@
+import Foundation
+
+// 后台引擎：所有耗时操作（bdpan 子进程、xpan HTTP）都在引擎串行队列里跑，
+// UI 线程只发 Job、收 JobResult，永不阻塞。（移植自 Rust 版 engine.rs）
+
+// ---------------------------------------------------------------------------
+// bdpan 定位
+// ---------------------------------------------------------------------------
+
+struct BdPan {
+    var bin: String
+    var loginScript: String?
+}
+
+/// 定位顺序：.app 包内 Resources/bdpan → 可执行文件同目录 → ~/.local/bin/bdpan
+func locateBdpan() -> BdPan? {
+    let fm = FileManager.default
+    var candidates: [(String, String?)] = []
+    let exe = Bundle.main.executablePath ?? ""
+    if !exe.isEmpty {
+        let dir = (exe as NSString).deletingLastPathComponent
+        let resources = (dir as NSString).appendingPathComponent("../Resources")
+        candidates.append((
+            (resources as NSString).appendingPathComponent("bdpan"),
+            (resources as NSString).appendingPathComponent("scripts/login.sh")
+        ))
+        candidates.append(((dir as NSString).appendingPathComponent("bdpan"), nil))
+    }
+    let home = fm.homeDirectoryForCurrentUser.path
+    candidates.append(((home as NSString).appendingPathComponent(".local/bin/bdpan"), nil))
+    for (bin, script) in candidates {
+        if fm.fileExists(atPath: bin) {
+            let s = script.flatMap { fm.fileExists(atPath: $0) ? $0 : nil }
+            return BdPan(bin: bin, loginScript: s)
+        }
+    }
+    return nil
+}
+
+// ---------------------------------------------------------------------------
+// 任务定义
+// ---------------------------------------------------------------------------
+
+enum Job {
+    case whoami
+    case quotaBd
+    case loginScript
+    case logout
+    // 转存
+    case transferList(url: String, pwd: String, sourceDir: String)
+    case transferGo(url: String, pwd: String, fsids: [String]?, names: [String], dest: String)
+    // bdpan 区浏览（无全盘 token 时）；dir 为相对 bdpan 区的路径，"" 为根
+    case lsBd(dir: String, target: ListTarget)
+    // 分享（复合：全盘文件先 copy 到中转区再 bdpan share）
+    case share(fullPath: String, period: Int64)
+    case getContent(fsid: String)
+    // xpan
+    case xList(dir: String, target: ListTarget)
+    case xSearch(key: String)
+    case xUinfo
+    case xQuota
+    case xRename(path: String, newName: String)
+    case xMove(path: String, dest: String)
+    case xDelete(paths: [String])
+    case bdRm(relPaths: [String]) // 无 token 时用 bdpan rm 删除 bdpan 区文件
+    case xRecycleList
+    case xRecycleRestore(fsids: [String])
+    case xRecycleDelete(fsids: [String])
+    case xRecycleClear
+    // token 管理
+    case saveToken(token: String)
+    case clearToken
+}
+
+enum JobResult {
+    case whoami(Result<Any, String>)
+    case quotaBd(Result<Any, String>)
+    case loginScript(Result<String, String>)
+    case logout(Result<Any, String>)
+    case transferList(Result<Any, String>)
+    case transferGo(Result<String, String>)
+    case lsBd(ListTarget, Result<Any, String>)
+    case share(Result<(link: String, pwd: String), String>)
+    case getContent(Result<Any, String>)
+    case xList(ListTarget, Result<[FileEntry], String>)
+    case xSearch(Result<[FileEntry], String>)
+    case xUinfo(Result<Any, String>)
+    case xQuota(Result<(UInt64, UInt64), String>)
+    /// 通用文件操作结果：tag ∈ rename/move/delete/restore/recycle_delete/recycle_clear
+    case fileOp(String, Result<String, String>)
+    case xRecycleList(Result<[FileEntry], String>)
+    case tokenCheck(Result<Any, String>) // SaveToken 的校验结果（uinfo）
+    case tokenCleared
+}
+
+// ---------------------------------------------------------------------------
+// 引擎本体（在串行后台队列上同步执行）
+// ---------------------------------------------------------------------------
+
+final class Engine {
+    let bd: BdPan
+    let sid: String
+    var confirmed = false
+    let bdCalls = Counter()
+    let apiCalls = Counter()
+
+    init(bd: BdPan, sid: String) {
+        self.bd = bd
+        self.sid = sid
+    }
+
+    private func commonArgs(scene: String) -> [String] {
+        var v: [String] = [
+            "--json",
+            "--no-check-update",
+            "--agentname", "muse-gui",
+            "--session-input", scene,
+            "--session-id", sid,
+            "--auth-flow", "cli",
+            "--skill-name", "baidu-drive",
+            "--skill-version", "1.7.8",
+        ]
+        if confirmed { v.append("--auth-confirmed") }
+        return v
+    }
+
+    /// 运行子进程并收集 stdout/stderr（双通道并发读，避免管道写满死锁）
+    private func runProcess(_ exe: String, _ args: [String],
+                            extraEnv: [String: String] = [:]) -> (stdout: String, stderr: String, ok: Bool) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: exe)
+        p.arguments = args
+        if !extraEnv.isEmpty {
+            var env = ProcessInfo.processInfo.environment
+            for (k, v) in extraEnv { env[k] = v }
+            p.environment = env
+        }
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        p.standardOutput = outPipe
+        p.standardError = errPipe
+        do {
+            try p.run()
+        } catch {
+            return ("", error.localizedDescription, false)
+        }
+        var outData = Data()
+        var errData = Data()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global().async {
+            outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        group.enter()
+        DispatchQueue.global().async {
+            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        group.wait()
+        p.waitUntilExit()
+        return (
+            String(data: outData, encoding: .utf8) ?? "",
+            String(data: errData, encoding: .utf8) ?? "",
+            true
+        )
+    }
+
+    /// 运行 bdpan 并解析 JSON 输出（信封 {code,data,error} / 裸对象 / 数组统一处理）
+    func runJSON(scene: String, args: [String]) -> Result<Any, String> {
+        bdCalls.inc()
+        let (rawOut, rawErr, ok) = runProcess(bd.bin, args + commonArgs(scene: scene))
+        guard ok else { return .failure("无法运行 bdpan：\(rawErr)") }
+        let stdout = rawOut.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let data = stdout.data(using: .utf8),
+              let v = try? JSONSerialization.jsonObject(with: data) else {
+            let err = rawErr.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !err.isEmpty { return .failure(err) }
+            if !stdout.isEmpty { return .failure(stdout) }
+            return .failure("bdpan 没有返回任何内容")
+        }
+        if let code = jnum(jval(v, "code"))?.int64Value {
+            if code != 0 {
+                let msg = (jval(v, "error") as? String).flatMap { $0.isEmpty ? nil : $0 }
+                    ?? (jptr(v, "/data/message") as? String)
+                    ?? "bdpan 返回错误"
+                return .failure(msg)
+            }
+        } else if let err = jval(v, "error") as? String, !err.isEmpty {
+            return .failure(err)
+        }
+        return .success(v)
+    }
+
+    private func runLoginScript() -> Result<String, String> {
+        guard let script = bd.loginScript else {
+            return .failure("未找到随包的 login.sh，无法发起授权")
+        }
+        let binDir = (bd.bin as NSString).deletingLastPathComponent
+        let oldPath = ProcessInfo.processInfo.environment["PATH"] ?? ""
+        let (stdout, stderr, ok) = runProcess(
+            "/bin/bash", [script, "--confirmed"],
+            extraEnv: ["PATH": "\(binDir):\(oldPath)"])
+        guard ok else { return .failure("无法运行登录脚本：\(stderr)") }
+        if stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let err = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !err.isEmpty { return .failure(err) }
+            return .failure("登录脚本没有返回内容")
+        }
+        return .success(stdout)
+    }
+
+    private func xpan() -> Result<XpanClient, String> {
+        if let t = LocalStore.loadToken() {
+            return .success(XpanClient(token: t, calls: apiCalls))
+        }
+        return .failure("尚未授权全盘 API（请到设置页粘贴 access_token）")
+    }
+
+    private func withXpan<T>(_ body: (XpanClient) throws -> T) -> Result<T, String> {
+        switch xpan() {
+        case .failure(let e): return .failure(e)
+        case .success(let x):
+            do { return .success(try body(x)) }
+            catch { return .failure(errString(error)) }
+        }
+    }
+
+    /// 分享复合流程：bdpan 区内直接 share；全盘文件先 copy 到中转区再 share。
+    private func doShare(fullPath: String, period: Int64) -> Result<(link: String, pwd: String), String> {
+        let rel: String
+        if let r = fullPath.dropPrefix("/apps/bdpan/") {
+            rel = r
+        } else if fullPath == BDPAN_ZONE {
+            return .failure("不能分享 bdpan 区根目录本身")
+        } else {
+            switch withXpan({ x in
+                try x.createDir(SHARE_RELAY_DIR)
+                try x.copyTo(fullPath, SHARE_RELAY_DIR)
+            }) {
+            case .failure(let e): return .failure(e)
+            case .success: break
+            }
+            rel = "分享中转/\(baseName(fullPath))"
+        }
+        let v: Any
+        switch runJSON(scene: "生成分享", args: ["share", rel, "--period", String(period)]) {
+        case .failure(let e): return .failure(e)
+        case .success(let val): v = val
+        }
+        var link = jstr(v, "link")
+        if link.isEmpty { link = jptr(v, "/data/link") as? String ?? "" }
+        var pwd = jstr(v, "pwd")
+        if pwd.isEmpty { pwd = jptr(v, "/data/pwd") as? String ?? "" }
+        if link.isEmpty {
+            return .failure("没有取到分享链接，请稍后重试。")
+        }
+        return .success((link, pwd))
+    }
+
+    /// 转存复合流程：bdpan transfer 落 bdpan 区 → 需要时用全盘 API move 归位。
+    private func doTransfer(url: String, pwd: String, fsids: [String]?,
+                            names: [String], dest: String) -> Result<String, String> {
+        var names = names
+        // 整包且不知道文件名时，先 list 根目录拿名字（归位要用）
+        if fsids == nil && names.isEmpty {
+            var args: [String] = ["transfer", "list", url]
+            if !pwd.isEmpty { args += ["-p", pwd] }
+            if case .success(let v) = runJSON(scene: "浏览分享", args: args),
+               let items = jarr(jval(v, "items")) {
+                names = items.map { jstr($0, "name") }.filter { !$0.isEmpty }
+            }
+        }
+        if let ids = fsids {
+            var args: [String] = ["transfer", "select", url]
+            if !pwd.isEmpty { args += ["-p", pwd] }
+            for id in ids { args += ["--fsid", id] }
+            if case .failure(let e) = runJSON(scene: "转存文件", args: args) {
+                return .failure(e)
+            }
+        } else {
+            var args: [String] = ["transfer", url]
+            if !pwd.isEmpty { args += ["-p", pwd] }
+            if case .failure(let e) = runJSON(scene: "转存文件", args: args) {
+                return .failure(e)
+            }
+        }
+        if dest.isEmpty || dest == BDPAN_ZONE {
+            return .success("转存成功，已存入我的应用数据 / bdpan")
+        }
+        // 归位
+        let xp: XpanClient
+        switch xpan() {
+        case .failure:
+            return .success("转存成功（文件在 bdpan 区）。归位到 \(dest) 需要全盘 API 授权，请到设置页完成授权后在文件页手动移动。")
+        case .success(let x):
+            xp = x
+        }
+        var moved = 0
+        for name in names {
+            let src = joinPath(BDPAN_ZONE, name)
+            do {
+                try xp.moveTo(src, dest)
+            } catch {
+                return .failure("转存已完成，但归位「\(name)」失败：\(errString(error))")
+            }
+            moved += 1
+        }
+        return .success("转存成功，\(moved) 个文件已存入 \(dest)")
+    }
+
+    // -----------------------------------------------------------------------
+    // 任务执行（同步，在引擎队列上调用）
+    // -----------------------------------------------------------------------
+
+    func execute(_ job: Job) -> JobResult {
+        switch job {
+        case .whoami:
+            return .whoami(runJSON(scene: "检查登录状态", args: ["whoami"]))
+        case .quotaBd:
+            return .quotaBd(runJSON(scene: "查看容量", args: ["quota"]))
+        case .loginScript:
+            return .loginScript(runLoginScript())
+        case .logout:
+            return .logout(runJSON(scene: "退出登录", args: ["logout"]))
+        case .transferList(let url, let pwd, let sourceDir):
+            var args: [String] = ["transfer", "list", url]
+            if !pwd.isEmpty { args += ["-p", pwd] }
+            if !sourceDir.isEmpty { args += ["--source-dir", sourceDir] }
+            return .transferList(runJSON(scene: "浏览分享", args: args))
+        case .transferGo(let url, let pwd, let fsids, let names, let dest):
+            return .transferGo(doTransfer(url: url, pwd: pwd, fsids: fsids, names: names, dest: dest))
+        case .lsBd(let dir, let target):
+            let args: [String] = dir.isEmpty ? ["ls"] : ["ls", dir]
+            return .lsBd(target, runJSON(scene: "浏览文件", args: args))
+        case .share(let fullPath, let period):
+            return .share(doShare(fullPath: fullPath, period: period))
+        case .getContent(let fsid):
+            return .getContent(runJSON(scene: "读取正文", args: ["get-content", fsid]))
+        case .xList(let dir, let target):
+            return .xList(target, withXpan { try $0.list(dir) })
+        case .xSearch(let key):
+            return .xSearch(withXpan { try $0.search(key) })
+        case .xUinfo:
+            return .xUinfo(withXpan { try $0.uinfo() })
+        case .xQuota:
+            return .xQuota(withXpan { try $0.quota() })
+        case .xRename(let path, let newName):
+            return .fileOp("rename", withXpan { try $0.rename(path, newName) }.map { _ in "已重命名" })
+        case .xMove(let path, let dest):
+            return .fileOp("move", withXpan { try $0.moveTo(path, dest) }.map { _ in "已移动到 \(dest)" })
+        case .xDelete(let paths):
+            return .fileOp("delete", withXpan { try $0.deletePaths(paths) }.map { _ in "已删除（可在回收站恢复）" })
+        case .bdRm(let relPaths):
+            var args: [String] = ["rm"]
+            args += relPaths
+            args.append("--force")
+            return .fileOp("delete", runJSON(scene: "删除文件", args: args).map { _ in "已删除" })
+        case .xRecycleList:
+            return .xRecycleList(withXpan { try $0.recycleList() })
+        case .xRecycleRestore(let fsids):
+            return .fileOp("restore", withXpan { try $0.recycleRestore(fsids) }.map { _ in "已恢复" })
+        case .xRecycleDelete(let fsids):
+            return .fileOp("recycle_delete", withXpan { try $0.recycleDelete(fsids) }.map { _ in "已彻底删除" })
+        case .xRecycleClear:
+            return .fileOp("recycle_clear", withXpan { try $0.recycleClear() }.map { _ in "回收站已清空" })
+        case .saveToken(let token):
+            let r: Result<Any, String>
+            do {
+                try LocalStore.saveToken(token)
+                let xp = XpanClient(token: token.trimmingCharacters(in: .whitespacesAndNewlines),
+                                    calls: apiCalls)
+                r = .success(try xp.uinfo())
+            } catch {
+                r = .failure(errString(error))
+            }
+            return .tokenCheck(r)
+        case .clearToken:
+            LocalStore.clearToken()
+            return .tokenCleared
+        }
+    }
+}
+
+extension String {
+    /// 若以 prefix 开头则返回去掉 prefix 的余下部分，否则 nil（对应 Rust strip_prefix）
+    func dropPrefix(_ prefix: String) -> String? {
+        guard hasPrefix(prefix) else { return nil }
+        return String(dropFirst(prefix.count))
+    }
+}

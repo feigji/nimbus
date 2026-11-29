@@ -1,0 +1,384 @@
+import SwiftUI
+import AppKit
+
+// 调色板：数值照搬 Rust 版 dark_palette()/light_palette()（RGBA 未预乘）
+struct Palette {
+    var bgBase: Color
+    var glowBlue: Color
+    var glowPurple: Color
+    var glowTeal: Color
+    var sidebar: Color
+    var card: Color
+    var cardHover: Color
+    var tile: Color
+    var stroke: Color
+    var text: Color
+    var muted: Color
+    var faint: Color
+    var accent: Color
+    var accentSoft: Color
+    var danger: Color
+    var dangerBg: Color
+    var dangerStroke: Color
+    var inputBg: Color
+    var inputStroke: Color
+    var segBg: Color
+    var segOn: Color
+    var green: Color
+    var gold: Color
+    var modal: Color
+    var folder: Color
+
+    static func rgba(_ r: Double, _ g: Double, _ b: Double, _ a: Double = 255) -> Color {
+        Color(.sRGB, red: r / 255, green: g / 255, blue: b / 255, opacity: a / 255)
+    }
+
+    static let dark = Palette(
+        bgBase: rgba(38, 35, 46),
+        glowBlue: rgba(64, 120, 220),
+        glowPurple: rgba(150, 70, 160),
+        glowTeal: rgba(50, 160, 140),
+        sidebar: rgba(20, 18, 26, 115),
+        card: rgba(16, 15, 22, 140),
+        cardHover: rgba(30, 29, 40, 165),
+        tile: rgba(70, 110, 190, 60),
+        stroke: rgba(255, 255, 255, 18),
+        text: rgba(242, 242, 245),
+        muted: rgba(255, 255, 255, 128),
+        faint: rgba(255, 255, 255, 97),
+        accent: rgba(47, 123, 255),
+        accentSoft: rgba(47, 123, 255, 46),
+        danger: rgba(255, 107, 98),
+        dangerBg: rgba(255, 69, 58, 38),
+        dangerStroke: rgba(255, 69, 58, 89),
+        inputBg: rgba(12, 11, 18, 153),
+        inputStroke: rgba(255, 255, 255, 26),
+        segBg: rgba(255, 255, 255, 18),
+        segOn: rgba(255, 255, 255, 41),
+        green: rgba(94, 234, 160),
+        gold: rgba(255, 207, 107),
+        modal: rgba(30, 28, 40, 245),
+        folder: rgba(63, 157, 255)
+    )
+
+    static let light = Palette(
+        bgBase: rgba(228, 230, 238),
+        glowBlue: rgba(140, 180, 255),
+        glowPurple: rgba(210, 160, 230),
+        glowTeal: rgba(150, 220, 200),
+        sidebar: rgba(255, 255, 255, 120),
+        card: rgba(255, 255, 255, 150),
+        cardHover: rgba(255, 255, 255, 190),
+        tile: rgba(70, 110, 190, 40),
+        stroke: rgba(30, 30, 60, 26),
+        text: rgba(28, 28, 36),
+        muted: rgba(28, 28, 36, 140),
+        faint: rgba(28, 28, 36, 105),
+        accent: rgba(47, 123, 255),
+        accentSoft: rgba(47, 123, 255, 36),
+        danger: rgba(214, 48, 39),
+        dangerBg: rgba(255, 69, 58, 26),
+        dangerStroke: rgba(255, 69, 58, 70),
+        inputBg: rgba(255, 255, 255, 170),
+        inputStroke: rgba(30, 30, 60, 36),
+        segBg: rgba(30, 30, 60, 16),
+        segOn: rgba(255, 255, 255, 200),
+        green: rgba(24, 150, 80),
+        gold: rgba(176, 124, 16),
+        modal: rgba(250, 250, 252, 248),
+        folder: rgba(47, 123, 255)
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 背景：系统毛玻璃 + 深紫灰渐变 + 三团柔光（照设计稿）
+// ---------------------------------------------------------------------------
+
+struct VisualEffectView: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .underWindowBackground
+    var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let v = NSVisualEffectView()
+        v.material = material
+        v.blendingMode = blendingMode
+        v.state = .active
+        return v
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+        nsView.blendingMode = blendingMode
+    }
+}
+
+struct BackgroundView: View {
+    let pal: Palette
+    let dark: Bool
+
+    var body: some View {
+        ZStack {
+            VisualEffectView()
+            LinearGradient(
+                colors: dark
+                    ? [Palette.rgba(58, 53, 66), Palette.rgba(43, 40, 51), Palette.rgba(35, 32, 40)]
+                    : [Palette.rgba(240, 241, 247), Palette.rgba(228, 230, 238), Palette.rgba(216, 218, 228)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .opacity(dark ? 0.88 : 0.9)
+            GeometryReader { geo in
+                let w = geo.size.width
+                let h = geo.size.height
+                ZStack {
+                    glow(color: pal.glowBlue, opacity: dark ? 0.20 : 0.35)
+                        .frame(width: 560, height: 400)
+                        .position(x: w * 0.78, y: h * 0.30)
+                    glow(color: pal.glowPurple, opacity: dark ? 0.14 : 0.30)
+                        .frame(width: 500, height: 370)
+                        .position(x: w * 0.55, y: h * 0.85)
+                    glow(color: pal.glowTeal, opacity: dark ? 0.10 : 0.28)
+                        .frame(width: 400, height: 300)
+                        .position(x: w * 0.30, y: h * 0.60)
+                }
+            }
+        }
+        .ignoresSafeArea()
+    }
+
+    private func glow(color: Color, opacity: Double) -> some View {
+        RadialGradient(
+            colors: [color.opacity(opacity), color.opacity(0)],
+            center: .center,
+            startRadius: 0,
+            endRadius: 260
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 通用控件（照设计稿样式）
+// ---------------------------------------------------------------------------
+
+struct CardStyle: ViewModifier {
+    let pal: Palette
+    var padding: CGFloat = 18
+    func body(content: Content) -> some View {
+        content
+            .padding(padding)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(pal.card)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(pal.stroke, lineWidth: 1)
+            )
+    }
+}
+
+extension View {
+    func cardStyle(_ pal: Palette, padding: CGFloat = 18) -> some View {
+        modifier(CardStyle(pal: pal, padding: padding))
+    }
+}
+
+struct PrimaryButton: View {
+    @EnvironmentObject var state: AppState
+    let title: String
+    var enabled: Bool = true
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 11)
+                .background(
+                    LinearGradient(
+                        colors: [Palette.rgba(47, 123, 255), Palette.rgba(31, 107, 255)],
+                        startPoint: .leading, endPoint: .trailing
+                    )
+                )
+                .cornerRadius(13)
+                .shadow(color: Palette.rgba(31, 107, 255).opacity(enabled ? 0.35 : 0), radius: 10, y: 4)
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+    }
+}
+
+struct GhostButton: View {
+    @EnvironmentObject var state: AppState
+    let title: String
+    var enabled: Bool = true
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundColor(state.pal.text.opacity(0.85))
+                .padding(.horizontal, 22)
+                .padding(.vertical, 11)
+                .background(RoundedRectangle(cornerRadius: 13).fill(Palette.rgba(255, 255, 255, state.dark ? 20 : 90)))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+    }
+}
+
+struct DangerButton: View {
+    @EnvironmentObject var state: AppState
+    let title: String
+    var enabled: Bool = true
+    var compact: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: compact ? 12.5 : 14, weight: .semibold))
+                .foregroundColor(Palette.rgba(255, 107, 98))
+                .padding(.horizontal, compact ? 13 : 22)
+                .padding(.vertical, compact ? 6 : 11)
+                .background(RoundedRectangle(cornerRadius: compact ? 10 : 13).fill(Palette.rgba(255, 69, 58, 38)))
+                .overlay(RoundedRectangle(cornerRadius: compact ? 10 : 13)
+                    .strokeBorder(Palette.rgba(255, 69, 58, 89), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+    }
+}
+
+struct SmallButton: View {
+    @EnvironmentObject var state: AppState
+    let title: String
+    var enabled: Bool = true
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundColor(state.pal.text.opacity(0.9))
+                .padding(.horizontal, 13)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 10).fill(state.pal.segBg))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+    }
+}
+
+/// 分段选择控件（照设计稿 .seg）
+struct SegControl: View {
+    @EnvironmentObject var state: AppState
+    let labels: [String]
+    @Binding var selection: Int
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(labels.indices, id: \.self) { i in
+                Button {
+                    selection = i
+                } label: {
+                    Text(labels[i])
+                        .font(.system(size: 13))
+                        .foregroundColor(selection == i ? state.pal.text : state.pal.muted)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(selection == i ? state.pal.segOn : Color.clear)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(RoundedRectangle(cornerRadius: 10).fill(state.pal.segBg))
+    }
+}
+
+struct KVRow: View {
+    @EnvironmentObject var state: AppState
+    let key: String
+    let value: String
+
+    var body: some View {
+        HStack(alignment: .top) {
+            Text(key)
+                .font(.system(size: 13.5))
+                .foregroundColor(state.pal.muted)
+            Spacer()
+            Text(value)
+                .font(.system(size: 13.5))
+                .foregroundColor(state.pal.text)
+                .multilineTextAlignment(.trailing)
+        }
+        .padding(.vertical, 9)
+    }
+}
+
+struct PageTitle: View {
+    @EnvironmentObject var state: AppState
+    let title: String
+    let sub: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundColor(state.pal.text)
+            Text(sub)
+                .font(.system(size: 13))
+                .foregroundColor(state.pal.muted)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.bottom, 18)
+    }
+}
+
+/// 文件类型图标（SF Symbols，颜色照设计稿）
+struct FileGlyph: View {
+    let entry: FileEntry
+    var size: CGFloat = 36
+
+    var body: some View {
+        if entry.isDir {
+            Image(systemName: "folder.fill")
+                .font(.system(size: size * 0.92))
+                .foregroundColor(Palette.rgba(63, 157, 255))
+        } else {
+            switch classify(name: entry.name, category: entry.category, isDir: false) {
+            case 1:
+                Image(systemName: "film.fill")
+                    .font(.system(size: size * 0.8))
+                    .foregroundColor(Palette.rgba(255, 143, 171))
+            case 2:
+                Image(systemName: "music.note")
+                    .font(.system(size: size * 0.8))
+                    .foregroundColor(Palette.rgba(195, 155, 255))
+            case 3:
+                Image(systemName: "photo.fill")
+                    .font(.system(size: size * 0.8))
+                    .foregroundColor(Palette.rgba(61, 220, 132))
+            case 5:
+                Image(systemName: "archivebox.fill")
+                    .font(.system(size: size * 0.8))
+                    .foregroundColor(Palette.rgba(255, 179, 92))
+            default:
+                Image(systemName: "doc.fill")
+                    .font(.system(size: size * 0.88))
+                    .foregroundColor(Palette.rgba(124, 196, 255))
+            }
+        }
+    }
+}

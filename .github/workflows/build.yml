@@ -1,0 +1,58 @@
+name: Build Nimbus (macOS)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Swift version
+        run: swift --version
+
+      - name: Build & assemble Nimbus.app
+        run: bash packaging/assemble.sh
+
+      - name: Verify bundle (plist / icon / resources)
+        run: |
+          set -euo pipefail
+          APP="build/Nimbus.app"
+          PLIST="$APP/Contents/Info.plist"
+          echo "-- Info.plist --"
+          plutil -p "$PLIST"
+          ICON_FILE="$(plutil -extract CFBundleIconFile raw -o - "$PLIST")"
+          ICON_NAME="$(plutil -extract CFBundleIconName raw -o - "$PLIST")"
+          echo "CFBundleIconFile=$ICON_FILE CFBundleIconName=$ICON_NAME"
+          test "$ICON_FILE" = "AppIcon"
+          test "$ICON_NAME" = "AppIcon"
+          echo "-- Resources --"
+          ls -la "$APP/Contents/Resources" "$APP/Contents/Resources/scripts"
+          test -x "$APP/Contents/Resources/bdpan"
+          test -f "$APP/Contents/Resources/scripts/login.sh"
+          test -f "$APP/Contents/Resources/VERSION"
+          echo "-- icns header --"
+          file "$APP/Contents/Resources/AppIcon.icns"
+          MAGIC="$(head -c 4 "$APP/Contents/Resources/AppIcon.icns")"
+          echo "icns magic: $MAGIC"
+          test "$MAGIC" = "icns"
+          echo "-- executable --"
+          file "$APP/Contents/MacOS/Nimbus"
+          codesign --verify --deep --strict "$APP" || true
+
+      - name: Zip app
+        run: |
+          cd build
+          ditto -c -k --keepParent Nimbus.app Nimbus-app.zip
+          ls -la Nimbus-app.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nimbus-app
+          path: build/Nimbus-app.zip
+          if-no-files-found: error

@@ -1,0 +1,66 @@
+import Foundation
+
+/// 文件条目（xpan 的 XItem 与 bdpan 区的 FEntry 在 Rust 版里字段一致，这里统一）
+struct FileEntry: Identifiable, Equatable {
+    var fsid: String = ""
+    var name: String = ""
+    var path: String = "" // 全盘绝对路径（bdpan 区文件也是 /apps/bdpan/... 形式）
+    var isDir: Bool = false
+    var size: UInt64 = 0
+    var mtime: Int64 = 0
+    var ctime: Int64 = 0
+    var category: Int64 = 0
+    var id: String { path.isEmpty ? (fsid + "|" + name) : path }
+}
+
+/// 转存浏览里的分享条目
+struct ShareItem: Identifiable {
+    var fsId: String = ""
+    var name: String = ""
+    var isDir: Bool = false
+    var size: UInt64 = 0
+    var path: String = ""
+    var id: String { fsId.isEmpty ? name : fsId }
+}
+
+enum Page: Equatable {
+    case dash, files, transfer, recycle, settings, perf, about
+}
+
+enum Screen: Equatable {
+    case checking, login, main, fatal
+}
+
+enum ThemeSel: Equatable {
+    case dark, light, system
+}
+
+/// 列表类任务的结果去向：文件页主列表，或文件夹选择弹窗
+enum ListTarget: Equatable {
+    case files, picker
+}
+
+struct ShareModalState {
+    var open = false
+    var path = ""
+    var name = ""
+    var period: Int64 = 7
+    var customPwd = false
+    var result: (link: String, pwd: String)? = nil
+    var msg = ""
+}
+
+struct PickerState {
+    var open = false
+    var forMove = true // true=移动文件，false=转存目的地
+    var cur = "/"
+    var dirs: [FileEntry] = []
+    var loaded = false
+    var msg = ""
+}
+
+struct ContentModalState {
+    var open = false
+    var title = ""
+    var text: String? = nil
+}
