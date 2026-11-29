@@ -58,10 +58,20 @@ struct RecycleView: View {
                         .padding(.bottom, 8)
                 }
                 if state.rLoaded && state.rItems.isEmpty && state.rMsg.isEmpty {
-                    Text("回收站是空的。")
-                        .font(.system(size: 14))
-                        .foregroundColor(state.pal.muted)
-                        .transition(.opacity)
+                    // 回收站空态：与文件页同一套居中样式（2026-11-29 用户反馈）。
+                    VStack(spacing: 10) {
+                        Image(systemName: "folder")
+                            .font(.system(size: 56, weight: .light))
+                            .foregroundColor(state.pal.faint)
+                        Text("No Files")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundColor(state.pal.text)
+                        Text("The recycle bin is empty")
+                            .font(.system(size: 13))
+                            .foregroundColor(state.pal.muted)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 380)
+                    .transition(.opacity)
                 }
                 ScrollView {
                     LazyVStack(spacing: 2) {

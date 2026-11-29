@@ -88,9 +88,20 @@ struct FilesView: View {
                         .padding(.bottom, 8)
                 }
                 if state.fLoaded && state.filteredItems().isEmpty {
-                    Text("这里是空的。")
-                        .font(.system(size: 14))
-                        .foregroundColor(state.pal.muted)
+                    // 空文件夹：居中图标 + 英文（2026-11-29 用户反馈：不要一行中文小字
+                    // “这里是空的。”，改成图标加英文居中展示）。
+                    VStack(spacing: 10) {
+                        Image(systemName: "folder")
+                            .font(.system(size: 56, weight: .light))
+                            .foregroundColor(state.pal.faint)
+                        Text("No Files")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundColor(state.pal.text)
+                        Text("This folder is empty")
+                            .font(.system(size: 13))
+                            .foregroundColor(state.pal.muted)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 380)
                 }
 
                 // 列表 / 网格占满整宽（设计稿 .files-wrap 只有 .files-main，无右栏；
@@ -416,9 +427,6 @@ struct RowContextMenu: View {
         Button { selectThen { state.openPickerForMove() } } label: {
             Label("移动", systemImage: "arrow.up.arrow.down")
         }
-        Button { selectThen { state.openPickerForCopy() } } label: {
-            Label("复制", systemImage: "doc.on.doc")
-        }
         Button { selectThen { state.renameBuf = entry.name } } label: {
             Label("修改", systemImage: "pencil")
         }
@@ -426,10 +434,6 @@ struct RowContextMenu: View {
         Button { selectThen { state.detailModal.open = true } } label: {
             Label("详情", systemImage: "info.circle")
         }
-        Button { selectThen { readContent(entry: entry, state: state) } } label: {
-            Label("读正文", systemImage: "doc.text")
-        }
-        .disabled(readContentDisabled)
         Divider()
         Button(role: .destructive) { selectThen { state.deleteArmed = true } } label: {
             Label("删除", systemImage: "trash")
