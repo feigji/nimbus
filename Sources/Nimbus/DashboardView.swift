@@ -11,7 +11,7 @@ struct DashboardView: View {
                 // 首页第一行与下面三张快捷卡整体对齐：存储卡占 2 列、账号卡占 1 列，
                 // 与快捷行的三等分断点完全重合。之前存储卡自适应、账号卡定宽 300，
                 // 断点与快捷行的三等分对不上，看着整体宽度不对齐。
-                // 总高 168 = 内容 132 + 上下各 18 内边距（见两卡的 .frame(height:132)）。
+                // 总高 204 = 内容 168 + 上下各 18 内边距（见两卡的 .frame(height:168)）。
                 GeometryReader { geo in
                     HStack(alignment: .top, spacing: 16) {
                         storageCard
@@ -20,7 +20,7 @@ struct DashboardView: View {
                             .frame(width: (geo.size.width - 16) * 1 / 3)
                     }
                 }
-                .frame(height: 168)
+                .frame(height: 204)
 
                 Text("快速访问")
                     .font(.system(size: 11))
@@ -70,7 +70,7 @@ struct DashboardView: View {
                         }
                     }
                 }
-                .cardStyle(state.pal, padding: 16)
+                .cardStyle(state.pal, padding: 20)
             }
             .padding(EdgeInsets(top: 22, leading: 24, bottom: 24, trailing: 24))
         }
@@ -171,9 +171,10 @@ struct DashboardView: View {
         // 130pt，明明都写了 height 168）：VStack 横向会撑满、纵向只按内容
         // 高——.frame(height:168) 写在 .cardStyle 后面时，背景在 frame 之前
         // 就按内容高定死了，frame 多出来的高度是透明的。所以定高必须写在
-        // .cardStyle 前面，让背景包住定高的框；这里写 132，cardStyle 再加
-        // 上下各 18pt 内边距，卡片总高 168pt。
-        .frame(height: 132, alignment: .top)
+        // .cardStyle 前面，让背景包住定高的框；这里写 168，cardStyle 再加
+        // 上下各 18pt 内边距，卡片总高 204pt（2026-11-29 用户反馈卡片太矮、
+        // 页面空，168 太矮，改高到 204，接近黄金比例观感）。
+        .frame(height: 168, alignment: .top)
         .cardStyle(state.pal)
     }
 
@@ -209,7 +210,7 @@ struct DashboardView: View {
             .padding(.top, 12)
         }
         // 与容量卡片等高，内容顶部对齐（定高写在 .cardStyle 前面，见 storageCard 注释）。
-        .frame(height: 132, alignment: .top)
+        .frame(height: 168, alignment: .top)
         .cardStyle(state.pal)
     }
 
@@ -255,8 +256,9 @@ private struct QuickCardView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             // 三张快捷卡等高：maxHeight:.infinity 写在 .cardStyle 前面，
             // 让三张卡都撑到同行最高那张的高度（同首页两卡的修法），
-            // 内容顶部对齐。
-            .frame(maxHeight: .infinity, alignment: .top)
+            // 内容顶部对齐。minHeight 160：卡片太矮页面显空，拉高后总高约 192，
+            // 与约 300pt 卡宽的比接近黄金比例。
+            .frame(minHeight: 160, maxHeight: .infinity, alignment: .top)
             .cardStyle(state.pal, padding: 16)
             .overlay(
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
