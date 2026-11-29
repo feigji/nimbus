@@ -125,6 +125,9 @@ enum StreamCache {
 
 // MARK: - 单次播放会话（actor：分块队列 + 取数 + 缓存读写）
 
+/// 等一块缓存的最长等待（60 秒；放文件级常量是因为 Self 不能写在默认参数里）。
+private let streamWaitTimeout: TimeInterval = 60
+
 actor StreamSession {
     let fsId: Int64
     let name: String
@@ -155,7 +158,7 @@ actor StreamSession {
     /// 连续取数失败这么多次才判会话失败（中间成功一次即清零，瞬断能恢复）。
     static let maxConsecutiveFailures = 5
     /// 等一块缓存的最长等待（IINA 播到没下好的位置时等一会儿再断）。
-    static let waitTimeout: TimeInterval = 60
+    static let waitTimeout: TimeInterval = streamWaitTimeout
 
     init(fsId: Int64, name: String, totalBytes: UInt64, dlink: String,
          capBytes: UInt64, session: URLSession,
@@ -224,7 +227,7 @@ actor StreamSession {
     }
 
     /// 等指定字节区间全部进缓存（超时/失败/停止返回 false）。
-    func waitForRange(_ range: Range<UInt64>, timeout: TimeInterval = Self.waitTimeout) async -> Bool {
+    func waitForRange(_ range: Range<UInt64>, timeout: TimeInterval = streamWaitTimeout) async -> Bool {
         if range.isEmpty { return true }
         let deadline = Date().addingTimeInterval(timeout)
         while true {
@@ -705,15 +708,15 @@ final class StreamPlaybackManager: ObservableObject {
         guard playing.count < Self.maxConcurrentStreams else {
             throw Fail("同时最多播 2 个视频，请先停掉一个。")
         }
-        let rawDlink = try await TransferEngine.defaultLinkFetcher(fsId)
+        let rawDlink = try await TransferEngine.defaultLinkFetcher(fsId: fsId)
         if server == nil { server = StreamServer() }
         let port = try await server!.start()
         guard port != 0 else { throw Fail("本地播放服务启动失败") }
         let session = StreamSession(
             fsId: fsId, name: entry.name, totalBytes: entry.size, dlink: rawDlink,
             capBytes: cacheCapBytes, session: urlSession,
-            linkFetcher: TransferEngine.defaultLinkFetcher,
-            tokenReader: TransferEngine.defaultTokenReader)
+            linkFetcher: { fsId in try await TransferEngine.defaultLinkFetcher(fsId: fsId) },
+            tokenReader: { TransferEngine.defaultTokenReader() })
         let token = await session.token
         server?.register(token: token, session: session)
         sessions[token] = session
