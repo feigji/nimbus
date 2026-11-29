@@ -300,6 +300,31 @@ struct SmallButton: View {
     }
 }
 
+/// 图标版小按钮：与 SmallButton 同款胶囊底（segBg），只放一个图标不放文字。
+/// 2026-11-29 用户要求：文件页与回收站页的“刷新”文字按钮改成刷新图标。
+struct SmallIconButton: View {
+    @EnvironmentObject var state: AppState
+    let systemImage: String
+    var help: String = ""
+    var enabled: Bool = true
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(state.pal.text.opacity(0.9))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 999, style: .continuous).fill(state.pal.segBg))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+        .help(help)
+    }
+}
+
 /// 分段选择控件（照设计稿 .seg）
 struct SegControl: View {
     @EnvironmentObject var state: AppState

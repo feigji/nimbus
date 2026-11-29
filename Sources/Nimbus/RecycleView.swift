@@ -14,7 +14,7 @@ struct RecycleView: View {
                     .font(.system(size: 19, weight: .bold))
                     .foregroundColor(state.pal.text)
                 Spacer()
-                SmallButton(title: "刷新") {
+                SmallIconButton(systemImage: "arrow.clockwise", help: "刷新") {
                     state.refreshRecycle()
                 }
                 if state.rClearArmed {

@@ -65,7 +65,7 @@ struct FilesView: View {
                         .onHover { hoveredChip = $0 ? code : nil }
                     }
                     Spacer()
-                    SmallButton(title: "刷新") { state.refreshFiles() }
+                    SmallIconButton(systemImage: "arrow.clockwise", help: "刷新") { state.refreshFiles() }
                     Text("\(state.filteredItems().count) 个项目 · \(state.tokenMode() ? "全盘" : "bdpan 区")")
                         .font(.system(size: 13))
                         .foregroundColor(state.pal.muted)
