@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import Combine
 
 let NOTICE_SUMMARY = """
 安全须知（摘要）
@@ -74,10 +75,19 @@ final class AppState: ObservableObject {
     @Published var fSearch = ""
     @Published var fGrid = true
     @Published var fChip: Int64 = -1 // -1 全部；否则 classify 码
-    @Published var fSelected: String? = nil // path
+    @Published var fSelected: Set<String> = [] // 选中路径集合（单选 / Shift 区间多选）
+    @Published var fAnchor: String? = nil // Shift 区间锚点（路径）
+    /// 文件页进/出目录方向：+1 进下一层（从右滑入），-1 回上一级（从左滑入）
+    @Published var fNavDir = 1
     @Published var fMsg = ""
     @Published var renameBuf: String? = nil
     @Published var deleteArmed = false
+
+    // 新建文件夹弹窗
+    @Published var newFolderOpen = false
+    @Published var newFolderName = ""
+    // 详情弹窗（v7 detail-modal：单选详情 / 多选汇总）
+    @Published var detailModal = DetailModalState()
 
     @Published var shareModal = ShareModalState()
     @Published var picker = PickerState()
@@ -104,6 +114,10 @@ final class AppState: ObservableObject {
     @Published var tokenMsg = ""
     @Published var cacheSize: UInt64 = 0
     @Published var logoutArmed = false
+    /// 毛玻璃程度 0.3...1.0（默认 0.65，照 v7 设置页滑杆），存 settings.json 的 glass
+    @Published var glassLevel: Double = 0.65
+    /// 记住窗口位置（UserDefaults "rememberWindowPosition"，默认开）
+    @Published var rememberWindowPosition: Bool = true
 
     // 性能
     @Published var perfCPU: Double = 0
@@ -111,6 +125,22 @@ final class AppState: ObservableObject {
     @Published var perfCPUHist: [Double] = []
     @Published var perfMemHist: [Double] = []
     @Published var tick = Date()
+
+    /// 传输引擎（下载）：全 App 唯一实例，文件页 / 传输页 / 性能页共用。
+    /// 不走 send() 串行队列，引擎自带 TaskGroup + URLSession。
+    let transferEngine = TransferEngine()
+    /// 上传引擎（官方上传方式）：与 transferEngine 镜像，全 App 唯一实例。
+    /// 待 UploadEngine.swift 落地后联调（见 uploadFiles 的注释）。
+    let uploadEngine = UploadEngine()
+    /// 上传设置：单文件同时上传的分片数（1...8，默认 4）、分片大小 MB（4/8/16/32，默认 4）。
+    @Published var uploadParallelism: Int = 4
+    @Published var uploadChunkSizeMB: Int = 4
+    /// 已进入 done 的上传任务 id（上传完成检测用，避免同一任务重复触发仪表盘刷新）。
+    private var seenUploadDoneIds: Set<UUID> = []
+    private var cancellables = Set<AnyCancellable>()
+    /// 文件操作成功后待刷新的仪表盘（下一轮文件列表回来后立即刷，不等 30 秒定时器）
+    private var dashRefreshPending = false
+    private var accountRefreshPending = false
 
     var bdCalls: UInt64 { engine?.bdCalls.get() ?? 0 }
     var apiCalls: UInt64 { engine?.apiCalls.get() ?? 0 }
@@ -122,6 +152,36 @@ final class AppState: ObservableObject {
     init() {
         bootLog("process start")
         loadSettings()
+        rememberWindowPosition = UserDefaults.standard.object(forKey: "rememberWindowPosition") as? Bool ?? true
+        // 传输引擎的任务变化要能刷新所有订阅 AppState 的视图（传输页任务卡等）。
+        transferEngine.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }.store(in: &cancellables)
+        // 上传引擎同理：任务变化转发给 AppState，传输页 / 性能页随之刷新。
+        uploadEngine.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }.store(in: &cancellables)
+        // 上传任务完成时也触发现有仪表盘刷新机制（与文件操作成功后一致）：
+        // 检测到任务首次进入 done 即置 dashRefreshPending 并刷新文件列表，
+        // 列表回来后 applyList 按现有逻辑刷 quota，不另起定时器。
+        // 注意：$tasks 在任务变化后才发出（objectWillChange 在变化前发出，
+        // 故不能用它做完成检测）；若上传完成时 send() 正忙，refreshFiles
+        // 的请求会被丢弃，但 dashRefreshPending 仍保留，下次列表回来时
+        // 仍会刷 quota。
+        uploadEngine.$tasks.sink { [weak self] tasks in
+            // 经 Task 回主线程：Combine 的 sink 闭包不保证带 @MainActor 隔离，
+            // 在严格并发下直接碰 self 的 @MainActor 状态可能编译失败。
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let doneIds = Set(tasks.filter { $0.status == .done }.map { $0.id })
+                let newlyDone = doneIds.subtracting(self.seenUploadDoneIds)
+                self.seenUploadDoneIds = doneIds
+                if !newlyDone.isEmpty {
+                    self.dashRefreshPending = true
+                    self.refreshFiles()
+                }
+            }
+        }.store(in: &cancellables)
         hasToken = LocalStore.loadToken() != nil
         fCur = hasToken ? "/" : BDPAN_ZONE
         try? FileManager.default.createDirectory(
@@ -168,6 +228,7 @@ final class AppState: ObservableObject {
     private func loadSettings() {
         theme = .dark
         defaultPeriod = 7
+        glassLevel = 0.65
         guard let raw = try? String(contentsOf: settingsPath(), encoding: .utf8),
               let data = raw.data(using: .utf8),
               let v = try? JSONSerialization.jsonObject(with: data) else { return }
@@ -179,6 +240,16 @@ final class AppState: ObservableObject {
         if let p = jnum(jval(v, "period"))?.int64Value, [Int64(0), 1, 7, 30].contains(p) {
             defaultPeriod = p
         }
+        if let g = jnum(jval(v, "glass"))?.doubleValue, g >= 0.3, g <= 1.0 {
+            glassLevel = g
+        }
+        // 上传设置（新键；老 settings.json 没有时保持默认值 4/4）。
+        if let p = jnum(jval(v, "uploadParallelism"))?.intValue {
+            uploadParallelism = min(max(p, 1), 8)
+        }
+        if let c = jnum(jval(v, "uploadChunkSizeMB"))?.intValue, [4, 8, 16, 32].contains(c) {
+            uploadChunkSizeMB = c
+        }
     }
 
     func saveSettings() {
@@ -188,7 +259,10 @@ final class AppState: ObservableObject {
         case .light: t = "light"
         case .system: t = "system"
         }
-        let v: [String: Any] = ["theme": t, "period": NSNumber(value: defaultPeriod)]
+        let v: [String: Any] = ["theme": t, "period": NSNumber(value: defaultPeriod),
+                                "glass": NSNumber(value: glassLevel),
+                                "uploadParallelism": NSNumber(value: uploadParallelism),
+                                "uploadChunkSizeMB": NSNumber(value: uploadChunkSizeMB)]
         guard let data = try? JSONSerialization.data(withJSONObject: v),
               let s = String(data: data, encoding: .utf8) else { return }
         try? FileManager.default.createDirectory(
@@ -196,13 +270,18 @@ final class AppState: ObservableObject {
         try? s.write(to: settingsPath(), atomically: true, encoding: .utf8)
     }
 
+    func saveRememberWindowPosition() {
+        UserDefaults.standard.set(rememberWindowPosition, forKey: "rememberWindowPosition")
+    }
+
     // -----------------------------------------------------------------------
-    // 性能采样：每秒用 ps 读本进程 CPU% 与 RSS（与 Rust 版一致）
+    // 性能采样：每 1.2 秒用 ps 读本进程 CPU% 与 RSS（与 Rust 版一致）；
+    // 性能页显示值再用 0.6 秒缓动插值收敛，不整块跳变。
     // -----------------------------------------------------------------------
 
     private func startPerfSampler() {
         let pid = ProcessInfo.processInfo.processIdentifier
-        Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
             DispatchQueue.global(qos: .utility).async {
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: "/bin/ps")
@@ -295,6 +374,9 @@ final class AppState: ObservableObject {
                 quotaBd = v
                 if hasToken {
                     send(.xQuota, "正在查询容量")
+                } else if accountRefreshPending {
+                    accountRefreshPending = false
+                    send(.whoami, "正在刷新账号")
                 }
             }
         case .loginScript(let r):
@@ -344,6 +426,9 @@ final class AppState: ObservableObject {
                 logActivity("转存：\(msg)")
                 tResult = msg
                 fLoaded = false
+                // 转存改了网盘内容：下次文件列表回来后立即刷仪表盘，不等 30 秒定时器。
+                dashRefreshPending = true
+                accountRefreshPending = true
             case .failure(let e):
                 tResult = "转存失败：\(e)"
             }
@@ -406,6 +491,10 @@ final class AppState: ObservableObject {
             }
         case .xQuota(let r):
             if case .success(let q) = r { xQuota = q }
+            if accountRefreshPending {
+                accountRefreshPending = false
+                send(.whoami, "正在刷新账号")
+            }
         case .share(let r):
             switch r {
             case .success(let res):
@@ -429,11 +518,14 @@ final class AppState: ObservableObject {
             case .success(let msg):
                 logActivity(msg)
                 switch tag {
-                case "rename", "move", "delete":
+                case "rename", "move", "copy", "mkdir", "delete", "upload":
                     fMsg = msg
                     renameBuf = nil
                     deleteArmed = false
-                    fSelected = nil
+                    clearSelection()
+                    // 文件变了：列表回来后立即刷仪表盘 quota/账号，不等定时器。
+                    dashRefreshPending = true
+                    accountRefreshPending = true
                     refreshFiles()
                 case "restore", "recycle_delete", "recycle_clear":
                     rMsg = msg
@@ -491,6 +583,11 @@ final class AppState: ObservableObject {
             fItems = items
             fLoaded = true
             fMsg = ""
+            // 文件操作刚成功：列表已回，立即刷仪表盘 quota（不等 30 秒定时器）。
+            if dashRefreshPending {
+                dashRefreshPending = false
+                send(.quotaBd, "正在刷新容量")
+            }
         case .picker:
             picker.dirs = items.filter { $0.isDir }
             picker.loaded = true
@@ -557,9 +654,10 @@ final class AppState: ObservableObject {
         if path == fCur { return }
         let old = fCur
         fCur = path
+        fNavDir = 1
         fBack.append(old)
         fFwd = []
-        fSelected = nil
+        clearSelection()
         renameBuf = nil
         deleteArmed = false
         fSearching = false
@@ -571,7 +669,8 @@ final class AppState: ObservableObject {
         guard let p = fBack.popLast() else { return }
         fFwd.append(fCur)
         fCur = p
-        fSelected = nil
+        fNavDir = -1
+        clearSelection()
         fLoaded = false
         fSearching = false
         loadDir(.files)
@@ -581,7 +680,8 @@ final class AppState: ObservableObject {
         guard let p = fFwd.popLast() else { return }
         fBack.append(fCur)
         fCur = p
-        fSelected = nil
+        fNavDir = 1
+        clearSelection()
         fLoaded = false
         fSearching = false
         loadDir(.files)
@@ -595,6 +695,7 @@ final class AppState: ObservableObject {
                 parent = BDPAN_ZONE
             }
             navigateTo(parent)
+            fNavDir = -1 // 上层 = 回退方向
         }
     }
 
@@ -604,9 +705,121 @@ final class AppState: ObservableObject {
         loadDir(.files)
     }
 
+    /// 选中条目（按当前列表顺序）：详情弹窗 / 检查栏用
+    func selectedEntries() -> [FileEntry] {
+        let items = filteredItems()
+        return items.filter { fSelected.contains($0.path) }
+    }
+
     func selectedEntry() -> FileEntry? {
-        guard let p = fSelected else { return nil }
-        return fItems.first { $0.path == p }
+        selectedEntries().first
+    }
+
+    /// 单击单选；Shift + 已有锚点时取锚点到当前项的区间（照 v7 onItemClick）
+    func selectItem(_ entry: FileEntry, shift: Bool) {
+        let items = filteredItems()
+        guard let idx = items.firstIndex(of: entry) else { return }
+        if shift, let anchor = fAnchor,
+           let aIdx = items.firstIndex(where: { $0.path == anchor }) {
+            let lo = min(aIdx, idx), hi = max(aIdx, idx)
+            fSelected = Set(items[lo...hi].map { $0.path })
+        } else {
+            fSelected = [entry.path]
+            fAnchor = entry.path
+        }
+        renameBuf = nil
+        deleteArmed = false
+    }
+
+    func clearSelection() {
+        fSelected.removeAll()
+        fAnchor = nil
+    }
+
+    /// 玻璃操作条 / 右键菜单：下载选中文件。
+    /// 每个文件先弹 NSSavePanel 让用户选保存位置（默认 ~/Downloads 或设置里的下载目录），
+    /// 取消即停；选好后进传输引擎并跳到传输页。文件夹跳过（不能整文件夹下载）。
+    func downloadSelected() {
+        let entries = selectedEntries().filter { !$0.isDir }
+        if entries.isEmpty {
+            fMsg = selectedEntries().isEmpty ? "请先选一个文件。" : "文件夹不能直接下载，请进入文件夹后选择文件。"
+            return
+        }
+        var started = 0
+        for e in entries {
+            guard let url = transferEngine.promptSaveLocation(defaultName: e.name) else { break }
+            transferEngine.start(entry: e, saveURL: url)
+            started += 1
+        }
+        if started > 0 {
+            fMsg = ""
+            logActivity("开始下载 \(started) 个文件")
+            gotoPage(.tasks)
+        }
+    }
+
+    /// 空白处右键：上传文件。正式用 NSOpenPanel 选本地文件（多选），
+    /// 走进程内官方上传引擎 UploadEngine（不再走 bdpan 子进程
+    /// Engine.bdUpload；其 Job/执行代码保留在 Engine.swift 作兜底，
+    /// 不再由此入口调用）。每个文件调 uploadEngine.start，
+    /// destDir 直接用当前目录 fCur（全盘模式与 bdpan 区模式相同，
+    /// 引擎先试直接上传到目标目录，无权时自动回退到 /apps/bdpan/
+    /// 中转再归位（未经真机验证））；上传进传输页
+    /// 任务列表，完成后经 uploadEngine tasks 变化触发仪表盘刷新。
+    /// 面板取消则什么都不做。不做假演示任务。
+    func uploadFiles() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.message = "选择要上传到「\(fCur)」的文件"
+        guard panel.runModal() == .OK else { return }
+        let urls = panel.urls
+        guard !urls.isEmpty else { return }
+        for url in urls {
+            uploadEngine.start(localURL: url, destDir: fCur,
+                               chunkSize: uploadChunkSizeMB * 1024 * 1024,
+                               parallelism: uploadParallelism)
+        }
+        logActivity("开始上传 \(urls.count) 个文件")
+        gotoPage(.tasks)
+    }
+
+    /// 新建文件夹弹窗确认：全盘 API createDir（需要 token；无 token 时提示去授权）
+    func confirmNewFolder() {
+        let name = newFolderName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else {
+            fMsg = "文件夹名不能为空。"
+            return
+        }
+        newFolderOpen = false
+        newFolderName = ""
+        if hasToken {
+            send(.xMkdir(path: joinPath(fCur, name)), "正在新建文件夹")
+        } else {
+            fMsg = "新建文件夹需要全盘 API 授权（设置页）。"
+        }
+    }
+
+    /// 打开选位置弹窗：移动 / 复制共用
+    func openPickerForMove() {
+        picker.open = true
+        picker.forMove = true
+        picker.forCopy = false
+        picker.navDirection = 1
+        picker.cur = "/"
+        picker.loaded = false
+        loadDir(.picker)
+    }
+
+    func openPickerForCopy() {
+        picker.open = true
+        picker.forMove = true
+        picker.forCopy = true
+        picker.navDirection = 1
+        picker.cur = "/"
+        picker.loaded = false
+        loadDir(.picker)
     }
 
     func filteredItems() -> [FileEntry] {
