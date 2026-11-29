@@ -3,19 +3,10 @@ import SwiftUI
 struct DashboardView: View {
     @EnvironmentObject var state: AppState
 
-    private var greeting: String {
-        let h = nowHourBeijing()
-        if h < 6 { return "夜深了" }
-        if h < 12 { return "上午好" }
-        if h < 14 { return "中午好" }
-        if h < 19 { return "下午好" }
-        return "晚上好"
-    }
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                PageTitle(title: "仪表盘", sub: "\(greeting)，怡晨 · 网盘一切正常")
+                PageTitle(title: "仪表盘")
 
                 HStack(alignment: .top, spacing: 16) {
                     storageCard
@@ -52,7 +43,7 @@ struct DashboardView: View {
                         ForEach(Array(state.activity.enumerated()), id: \.offset) { _, act in
                             HStack(spacing: 13) {
                                 ZStack {
-                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
                                         .fill(state.pal.tile)
                                         .frame(width: 30, height: 30)
                                     Image(systemName: "doc.fill")
@@ -85,7 +76,7 @@ struct DashboardView: View {
                 guard state.screen == .main, state.busy == nil else { continue }
                 tick += 1
                 if tick % 2 == 1 {
-                    state.send(.quotaBd, "正在刷新容量")
+                    state.refreshQuota()
                 } else {
                     state.send(.whoami, "正在刷新账号")
                 }
@@ -141,18 +132,36 @@ struct DashboardView: View {
                     .font(.system(size: 13))
                     .foregroundColor(state.pal.muted)
                     .padding(.top, 10)
+            } else if let err = state.quotaError {
+                // 两种来源都失败：显示具体失败原因 + 重新读取，不再无限“容量读取中…”。
+                Text("容量读取失败")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(state.pal.danger)
+                    .padding(.top, 12)
+                Text(err)
+                    .font(.system(size: 12.5))
+                    .foregroundColor(state.pal.muted)
+                    .lineLimit(3)
+                    .padding(.top, 6)
+                SmallButton(title: "重新读取", enabled: state.busy == nil) {
+                    state.quotaError = nil
+                    state.refreshQuota()
+                }
+                .padding(.top, 8)
             } else {
                 Text("容量读取中…")
                     .font(.system(size: 14))
                     .foregroundColor(state.pal.muted)
                     .padding(.top, 12)
-                SmallButton(title: "重新读取") {
-                    state.send(.quotaBd, "正在查询容量")
+                SmallButton(title: "重新读取", enabled: state.busy == nil) {
+                    state.refreshQuota()
                 }
                 .padding(.top, 8)
             }
         }
         .cardStyle(state.pal)
+        // 两张卡片等高（照设计稿 .grid2 align-items:stretch），内容顶部对齐。
+        .frame(height: 168, alignment: .top)
     }
 
     private var accountCard: some View {
@@ -187,9 +196,25 @@ struct DashboardView: View {
             .padding(.top, 12)
         }
         .cardStyle(state.pal)
+        // 与容量卡片等高，内容顶部对齐。
+        .frame(height: 168, alignment: .top)
     }
 
     private func quickCard(page: Page, icon: String, title: String, desc: String) -> some View {
+        QuickCardView(page: page, icon: icon, title: title, desc: desc)
+    }
+}
+
+/// 快速访问卡片：照设计稿 .quick:hover，上浮 -2px + 阴影 + 背景变亮（macOS 13 可用 API）。
+private struct QuickCardView: View {
+    @EnvironmentObject var state: AppState
+    let page: Page
+    let icon: String
+    let title: String
+    let desc: String
+    @State private var hover = false
+
+    var body: some View {
         Button {
             state.page = page
             if page == .files && !state.fLoaded {
@@ -198,7 +223,7 @@ struct DashboardView: View {
         } label: {
             VStack(alignment: .leading, spacing: 0) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .fill(state.pal.accentSoft)
                         .frame(width: 42, height: 42)
                     Image(systemName: icon)
@@ -216,8 +241,16 @@ struct DashboardView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .cardStyle(state.pal, padding: 16)
+            .overlay(
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(Color.white.opacity(hover ? 0.05 : 0))
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .offset(y: hover ? -2 : 0)
+        .shadow(color: .black.opacity(hover ? 0.28 : 0), radius: hover ? 12 : 0, y: hover ? 6 : 0)
+        .onHover { hover = $0 }
+        .animation(.easeOut(duration: 0.18), value: hover)
     }
 }

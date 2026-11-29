@@ -24,6 +24,9 @@ struct Palette {
     var inputStroke: Color
     var segBg: Color
     var segOn: Color
+    /// 悬停背景（行 / 导航项 / 芯片未选中态）：深色白 7%，浅色深灰 8%，
+    /// 照设计稿 .frow:hover / .nav-item:hover 的提亮幅度。
+    var hoverBg: Color
     var green: Color
     var gold: Color
     var modal: Color
@@ -55,6 +58,7 @@ struct Palette {
         inputStroke: rgba(255, 255, 255, 26),
         segBg: rgba(255, 255, 255, 18),
         segOn: rgba(255, 255, 255, 41),
+        hoverBg: rgba(255, 255, 255, 18),
         green: rgba(94, 234, 160),
         gold: rgba(255, 207, 107),
         modal: rgba(30, 28, 40, 245),
@@ -83,6 +87,7 @@ struct Palette {
         inputStroke: rgba(30, 30, 60, 36),
         segBg: rgba(30, 30, 60, 16),
         segOn: rgba(255, 255, 255, 200),
+        hoverBg: rgba(30, 30, 60, 20),
         green: rgba(24, 150, 80),
         gold: rgba(176, 124, 16),
         modal: rgba(250, 250, 252, 248),
@@ -170,11 +175,11 @@ struct CardStyle: ViewModifier {
         content
             .padding(padding)
             .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .fill(pal.card)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .strokeBorder(pal.stroke, lineWidth: 1)
             )
     }
@@ -183,6 +188,14 @@ struct CardStyle: ViewModifier {
 extension View {
     func cardStyle(_ pal: Palette, padding: CGFloat = 18) -> some View {
         modifier(CardStyle(pal: pal, padding: padding))
+    }
+
+    /// 悬停上浮：照设计稿 .fcard:hover / .quick:hover（上浮 2px + 阴影），
+    /// macOS 13 可用（调用方用 @State + onHover 传 hovered 进来）。
+    func hoverLift(_ hovered: Bool) -> some View {
+        offset(y: hovered ? -2 : 0)
+            .shadow(color: .black.opacity(hovered ? 0.25 : 0), radius: 11, y: hovered ? 4 : 0)
+            .animation(.easeOut(duration: 0.18), value: hovered)
     }
 }
 
@@ -205,7 +218,7 @@ struct PrimaryButton: View {
                         startPoint: .leading, endPoint: .trailing
                     )
                 )
-                .cornerRadius(13)
+                .clipShape(RoundedRectangle(cornerRadius: 999, style: .continuous))
                 .shadow(color: Palette.rgba(31, 107, 255).opacity(enabled ? 0.35 : 0), radius: 10, y: 4)
         }
         .buttonStyle(.plain)
@@ -227,7 +240,7 @@ struct GhostButton: View {
                 .foregroundColor(state.pal.text.opacity(0.85))
                 .padding(.horizontal, 22)
                 .padding(.vertical, 11)
-                .background(RoundedRectangle(cornerRadius: 13).fill(Palette.rgba(255, 255, 255, state.dark ? 20 : 90)))
+                .background(RoundedRectangle(cornerRadius: 999, style: .continuous).fill(Palette.rgba(255, 255, 255, state.dark ? 20 : 90)))
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
@@ -249,8 +262,8 @@ struct DangerButton: View {
                 .foregroundColor(Palette.rgba(255, 107, 98))
                 .padding(.horizontal, compact ? 13 : 22)
                 .padding(.vertical, compact ? 6 : 11)
-                .background(RoundedRectangle(cornerRadius: compact ? 10 : 13).fill(Palette.rgba(255, 69, 58, 38)))
-                .overlay(RoundedRectangle(cornerRadius: compact ? 10 : 13)
+                .background(RoundedRectangle(cornerRadius: 999, style: .continuous).fill(Palette.rgba(255, 69, 58, 38)))
+                .overlay(RoundedRectangle(cornerRadius: 999, style: .continuous)
                     .strokeBorder(Palette.rgba(255, 69, 58, 89), lineWidth: 1))
         }
         .buttonStyle(.plain)
@@ -272,7 +285,7 @@ struct SmallButton: View {
                 .foregroundColor(state.pal.text.opacity(0.9))
                 .padding(.horizontal, 13)
                 .padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 10).fill(state.pal.segBg))
+                .background(RoundedRectangle(cornerRadius: 999, style: .continuous).fill(state.pal.segBg))
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
@@ -298,7 +311,7 @@ struct SegControl: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 5)
                         .background(
-                            RoundedRectangle(cornerRadius: 8)
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
                                 .fill(selection == i ? state.pal.segOn : Color.clear)
                         )
                 }
@@ -306,7 +319,7 @@ struct SegControl: View {
             }
         }
         .padding(3)
-        .background(RoundedRectangle(cornerRadius: 10).fill(state.pal.segBg))
+        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(state.pal.segBg))
     }
 }
 
@@ -333,16 +346,19 @@ struct KVRow: View {
 struct PageTitle: View {
     @EnvironmentObject var state: AppState
     let title: String
-    let sub: String
+    /// 设计稿里只有转存页有副标题，其余页只有标题；sub 为空时不渲染副标题行。
+    let sub: String = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.system(size: 19, weight: .semibold))
                 .foregroundColor(state.pal.text)
-            Text(sub)
-                .font(.system(size: 13))
-                .foregroundColor(state.pal.muted)
+            if !sub.isEmpty {
+                Text(sub)
+                    .font(.system(size: 13))
+                    .foregroundColor(state.pal.muted)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.bottom, 18)

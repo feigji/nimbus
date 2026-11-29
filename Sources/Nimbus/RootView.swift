@@ -22,6 +22,13 @@ struct RootView: View {
             ModalsOverlay()
         }
         .frame(minWidth: 980, idealWidth: 1180, minHeight: 640, idealHeight: 760)
+        // 窗口圆角：AppDelegate 已设 isOpaque=false + backgroundColor=.clear，
+        // 但内容背景（BackgroundView / 侧边栏）是方形铺满窗口，把系统窗口自带的
+        // 圆角盖住了，看起来像直角。在最外层裁成 12pt 连续圆角，与 macOS 系统
+        // 窗口圆角（约 10pt）对齐。弹窗居中于窗口，最宽 560pt、最小窗口 980×640
+        // 时离四角最近也有约 65pt（含 30pt 阴影），12pt 只裁四角 12pt 区域，
+        // 不会裁到弹窗；窗口阴影由系统画在窗框外，也不受影响。不要改 windowStyle。
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .preferredColorScheme(
             state.theme == .dark ? .dark : (state.theme == .light ? .light : nil)
         )
@@ -75,13 +82,20 @@ struct MainView: View {
 
 struct SidebarView: View {
     @EnvironmentObject var state: AppState
+    /// 当前悬停的导航项，nil = 无悬停。
+    @State private var hoveredPage: Page? = nil
+
+    /// 传输角标（任务 10）：进行中 + 已暂停的下载与上传任务总数，0 时不显示。
+    private var transferBadge: Int {
+        state.transferEngine.activeTasks.count + state.uploadEngine.activeTasks.count
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             // 品牌
             HStack(spacing: 10) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .fill(LinearGradient(
                             colors: [Palette.rgba(74, 144, 255), Palette.rgba(37, 99, 235)],
                             startPoint: .topLeading, endPoint: .bottomTrailing))
@@ -103,17 +117,17 @@ struct SidebarView: View {
             .padding(.horizontal, 8)
             .padding(.bottom, 8)
 
-            navGroup("概览", items: [(.dash, "仪表盘", "square.grid.2x2.fill")])
+            navGroup("概览", items: [(.dash, "仪表盘", "square.grid.2x2.fill", nil)])
             navGroup("功能", items: [
-                (.files, "文件", "folder.fill"),
-                (.tasks, "传输", "arrow.up.arrow.down"),
-                (.transfer, "转存", "tray.and.arrow.down.fill"),
-                (.recycle, "回收站", "trash"),
+                (.files, "文件", "folder.fill", nil),
+                (.tasks, "传输", "arrow.up.arrow.down", transferBadge > 0 ? transferBadge : nil),
+                (.transfer, "转存", "tray.and.arrow.down.fill", nil),
+                (.recycle, "回收站", "trash", nil),
             ])
             navGroup("系统", items: [
-                (.settings, "设置", "gearshape.fill"),
-                (.perf, "性能", "chart.bar.fill"),
-                (.about, "关于", "info.circle"),
+                (.settings, "设置", "gearshape.fill", nil),
+                (.perf, "性能", "chart.bar.fill", nil),
+                (.about, "关于", "info.circle", nil),
             ])
 
             Spacer()
@@ -137,8 +151,8 @@ struct SidebarView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(state.pal.segBg))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(state.pal.segBg))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(state.pal.stroke, lineWidth: 1))
         }
         .padding(EdgeInsets(top: 18, leading: 14, bottom: 16, trailing: 14))
@@ -147,15 +161,16 @@ struct SidebarView: View {
     }
 
     @ViewBuilder
-    private func navGroup(_ title: String, items: [(Page, String, String)]) -> some View {
+    private func navGroup(_ title: String, items: [(Page, String, String, Int?)]) -> some View {
         Text(title)
             .font(.system(size: 11))
             .tracking(1)
             .foregroundColor(state.pal.faint)
             .padding(EdgeInsets(top: 12, leading: 10, bottom: 6, trailing: 0))
         ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-            let (pg, name, icon) = item
+            let (pg, name, icon, badge) = item
             let on = state.page == pg
+            let hovered = hoveredPage == pg
             Button {
                 state.gotoPage(pg)
             } label: {
@@ -166,22 +181,42 @@ struct SidebarView: View {
                     Text(name)
                         .font(.system(size: 14))
                     Spacer()
+                    // 传输角标：柔和蓝（accentSoft 底 + accent 字，不用红色）；
+                    // 激活态是蓝色渐变底，角标改白字 + 白 22% 底，保证对比度。
+                    if let badge {
+                        Text("\(badge)")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(on ? .white : state.pal.accent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(on
+                                ? Color.white.opacity(0.22) : state.pal.accentSoft))
+                    }
                 }
                 .foregroundColor(on ? .white : state.pal.text.opacity(0.82))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
                 .background(
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(on
                               ? LinearGradient(colors: [Palette.rgba(47, 123, 255), Palette.rgba(31, 107, 255)],
                                                startPoint: .leading, endPoint: .trailing)
-                              : LinearGradient(colors: [Color.clear, Color.clear],
+                              // 激活态悬停不换底色（只在渐变上叠一层白 7% 提亮）；
+                              // 未激活态悬停用 hoverBg 提亮。
+                              : LinearGradient(colors: [hovered ? state.pal.hoverBg : Color.clear,
+                                                        hovered ? state.pal.hoverBg : Color.clear],
                                                startPoint: .leading, endPoint: .trailing))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.white.opacity(on && hovered ? 0.07 : 0))
                 )
                 .shadow(color: on ? Palette.rgba(31, 107, 255).opacity(0.35) : .clear, radius: 9, y: 3)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .onHover { hoveredPage = $0 ? pg : nil }
+            .hoverLift(hovered)
             .padding(.bottom, 2)
         }
     }
@@ -189,6 +224,8 @@ struct SidebarView: View {
 
 struct TopBarView: View {
     @EnvironmentObject var state: AppState
+    /// 当前悬停的顶栏小控件（"arrow:<图标>" / "seg:<图标>"），nil = 无悬停。
+    @State private var hoveredControl: String? = nil
 
     private var onFiles: Bool { state.page == .files }
     private var canBack: Bool { onFiles && !state.fBack.isEmpty }
@@ -320,14 +357,14 @@ struct TopBarView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
-                .background(RoundedRectangle(cornerRadius: 10).fill(state.pal.segBg))
+                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(state.pal.segBg))
 
                 HStack(spacing: 2) {
                     segIcon("list.bullet", on: !state.fGrid) { state.fGrid = false }
                     segIcon("square.grid.2x2", on: state.fGrid) { state.fGrid = true }
                 }
                 .padding(3)
-                .background(RoundedRectangle(cornerRadius: 10).fill(state.pal.segBg))
+                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(state.pal.segBg))
             }
         }
         .padding(.horizontal, 20)
@@ -335,27 +372,36 @@ struct TopBarView: View {
     }
 
     private func arrowButton(_ icon: String, enabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let hovered = hoveredControl == "arrow:\(icon)"
+        return Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(enabled ? state.pal.text.opacity(0.75) : state.pal.text.opacity(0.28))
                 .frame(width: 30, height: 30)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(hovered && enabled ? state.pal.hoverBg : Color.clear))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
+        .onHover { hoveredControl = $0 ? "arrow:\(icon)" : nil }
+        .animation(.easeOut(duration: 0.18), value: hovered)
     }
 
     private func segIcon(_ icon: String, on: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let hovered = hoveredControl == "seg:\(icon)"
+        return Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 13))
                 .foregroundColor(on ? state.pal.text : state.pal.muted)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(RoundedRectangle(cornerRadius: 8).fill(on ? state.pal.segOn : Color.clear))
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(on ? state.pal.segOn : (hovered ? state.pal.hoverBg : Color.clear)))
         }
         .buttonStyle(.plain)
+        .onHover { hoveredControl = $0 ? "seg:\(icon)" : nil }
+        .animation(.easeOut(duration: 0.18), value: hovered)
     }
 }
 
@@ -412,7 +458,7 @@ struct LoginView: View {
         ScrollView {
             VStack(spacing: 0) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 17, style: .continuous)
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
                         .fill(LinearGradient(
                             colors: [Palette.rgba(74, 144, 255), Palette.rgba(37, 99, 235)],
                             startPoint: .topLeading, endPoint: .bottomTrailing))

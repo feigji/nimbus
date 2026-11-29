@@ -3,15 +3,33 @@ import AppKit
 
 struct FilesView: View {
     @EnvironmentObject var state: AppState
+    /// 当前悬停的分类芯片（fChip 码），nil = 无悬停。
+    @State private var hoveredChip: Int64? = nil
 
     private let chips: [(Int64, String)] = [(-1, "全部"), (3, "图片"), (1, "视频"), (4, "文档"), (5, "压缩包")]
+
+    /// 当前列表里真实可见的选中（fSelected 可能含已不在列表里的旧 path，
+    /// 例如切 chip / 搜索过滤 / 列表刷新后；操作条计数与显隐一律以它为准，
+    /// 不直接用 fSelected.count）。
+    private var visibleSelected: [FileEntry] { state.selectedEntries() }
+
+    /// 清掉 fSelected 里不在当前过滤后列表里的旧 path（任务 12a 的确切 bug：
+    /// 切 chip、改搜索词、刷新列表都会换 filteredItems，但原来没人清
+    /// fSelected，操作条会显示一个数、行上却一个都没选中）。
+    private func pruneStaleSelection() {
+        let valid = Set(state.filteredItems().map { $0.path })
+        let pruned = state.fSelected.intersection(valid)
+        if pruned != state.fSelected {
+            state.fSelected = pruned
+        }
+    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 0) {
                 if !state.hasToken {
                     HStack(spacing: 10) {
-                        Text("未授权全盘 API：当前仅显示 bdpan 区文件。授权后可浏览全盘、使用回收站与移动归位。")
+                        Text("未授权全盘 API：当前仅显示 bdpan 区文件。")
                             .font(.system(size: 13))
                             .foregroundColor(state.pal.gold)
                         Spacer()
@@ -19,9 +37,9 @@ struct FilesView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .fill(Palette.rgba(255, 190, 60, 26)))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .strokeBorder(Palette.rgba(255, 190, 60, 60), lineWidth: 1))
                     .padding(.bottom, 12)
                 }
@@ -31,6 +49,7 @@ struct FilesView: View {
                     ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in
                         let (code, lab) = chip
                         let on = state.fChip == code
+                        let hovered = hoveredChip == code
                         Button {
                             state.fChip = code
                         } label: {
@@ -39,9 +58,11 @@ struct FilesView: View {
                                 .foregroundColor(on ? .white : state.pal.muted)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 6)
-                                .background(Capsule().fill(on ? state.pal.accent : state.pal.segBg))
+                                .background(Capsule().fill(on ? state.pal.accent
+                                    : (hovered ? state.pal.hoverBg : state.pal.segBg)))
                         }
                         .buttonStyle(.plain)
+                        .onHover { hoveredChip = $0 ? code : nil }
                     }
                     Spacer()
                     SmallButton(title: "刷新") { state.refreshFiles() }
@@ -72,62 +93,86 @@ struct FilesView: View {
                         .foregroundColor(state.pal.muted)
                 }
 
-                HStack(alignment: .top, spacing: 18) {
-                    // 列表 / 网格：交叉淡入（旧视图淡出 + 新视图淡入 + 极轻微缩放回正）
-                    // 进/出目录：layer 方向滑动（进下一层从右入、回上一级从左入，.26s）
-                    Group {
-                        if state.fGrid {
-                            FilesGridView()
-                                // macOS 13：.scale(0.99) 无标签写法只能解析到
-                                // macOS 14 的新 Transition 协议，改成纯 .opacity
-                                // 交叉淡入（0.99 缩放肉眼不可见，不损失效果）。
-                                .transition(.opacity)
-                        } else {
-                            FilesListView()
-                                // 同上：macOS 13 用纯 .opacity，不用 .scale(0.99)。
-                                .transition(.opacity)
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .id(state.fCur)
-                    .transition(.asymmetric(
-                        insertion: .move(edge: state.fNavDir >= 0 ? .trailing : .leading)
-                            .combined(with: .opacity),
-                        removal: .move(edge: state.fNavDir >= 0 ? .leading : .trailing)
-                            .combined(with: .opacity)))
-                    .animation(.easeInOut(duration: 0.2), value: state.fGrid)
-                    .animation(.easeOut(duration: 0.26), value: state.fCur)
-
-                    if state.selectedEntries().count > 1 {
-                        MultiInspectorView(entries: state.selectedEntries())
-                            .frame(width: 246)
-                            .transition(.move(edge: .trailing).combined(with: .opacity))
-                    } else if let sel = state.selectedEntry() {
-                        InspectorView(entry: sel)
-                            .frame(width: 246)
-                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                // 列表 / 网格占满整宽（设计稿 .files-wrap 只有 .files-main，无右栏；
+                // 任务 5：InspectorView / MultiInspectorView 已删，详情走 DetailModalView）
+                Group {
+                    if state.fGrid {
+                        FilesGridView()
+                            // macOS 13：.scale(0.99) 无标签写法只能解析到
+                            // macOS 14 的新 Transition 协议，改成纯 .opacity
+                            // 交叉淡入（0.99 缩放肉眼不可见，不损失效果）。
+                            .transition(.opacity)
+                    } else {
+                        FilesListView()
+                            // 同上：macOS 13 用纯 .opacity，不用 .scale(0.99)。
+                            .transition(.opacity)
                     }
                 }
+                .frame(maxWidth: .infinity)
+                .id(state.fCur)
+                .transition(.asymmetric(
+                    insertion: .move(edge: state.fNavDir >= 0 ? .trailing : .leading)
+                        .combined(with: .opacity),
+                    removal: .move(edge: state.fNavDir >= 0 ? .leading : .trailing)
+                        .combined(with: .opacity)))
+                .animation(.easeInOut(duration: 0.2), value: state.fGrid)
+                .animation(.easeOut(duration: 0.26), value: state.fCur)
                 .frame(maxHeight: .infinity)
-                .animation(.easeOut(duration: 0.18), value: state.fSelected)
-                .padding(.bottom, state.fSelected.isEmpty ? 0 : 64)
+                .padding(.bottom, visibleSelected.isEmpty ? 0 : 64)
             }
             .padding(EdgeInsets(top: 18, leading: 24, bottom: 18, trailing: 24))
+            .onAppear { pruneStaleSelection() }
+            .onChange(of: state.fItems) { _ in pruneStaleSelection() }
+            .onChange(of: state.fChip) { _ in pruneStaleSelection() }
+            .onChange(of: state.fSearch) { _ in pruneStaleSelection() }
+            .onChange(of: state.fSearching) { _ in pruneStaleSelection() }
+
+            // 改名 / 删除确认：原来只在右侧 InspectorView 里有界面，删右栏后
+            // 若不补，操作条的“重命名 / 删除”只剩触发、点完没地方输入与确认。
+            // 改成底部浮层小面板（在操作条上方），逻辑照 InspectorView 原样搬过来；
+            // 两者可能同时出现，用 VStack 纵向叠放避免重叠。
+            VStack(spacing: 10) {
+                if state.renameBuf != nil {
+                    RenameEditorPanel()
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                if state.deleteArmed {
+                    DeleteConfirmPanel()
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .padding(.bottom, 86)
 
             // 底部液态玻璃操作条：选中后浮出（v7 glassbar）
-            if !state.fSelected.isEmpty {
+            if !visibleSelected.isEmpty {
                 GlassActionBar()
                     .padding(.bottom, 14)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(.easeOut(duration: 0.22), value: state.fSelected.isEmpty)
+        .animation(.easeOut(duration: 0.22), value: visibleSelected.isEmpty)
     }
 }
 
 /// Shift 是否正按着（单击时读当前修饰键，照 v7 onItemClick 的 shiftKey）
 func shiftHeld() -> Bool {
     NSEvent.modifierFlags.contains(.shift)
+}
+
+/// 读正文入口（任务 C）：bdpan 区文件（path 以 /apps/bdpan/ 开头且 fsid 非空）
+/// 走原来的 getContent 流程（contentModal.open + send(.getContent)）；
+/// 其余单选文件走全盘 readContentFullDisk（AppState 上的方法，另一组加，
+/// 它自己弹 contentModal 并填文本，这里不再重复开弹窗）。
+func readContent(entry: FileEntry, state: AppState) {
+    guard !entry.isDir else { return }
+    if entry.path.hasPrefix("/apps/bdpan/") && !entry.fsid.isEmpty {
+        state.contentModal.open = true
+        state.contentModal.title = entry.name
+        state.contentModal.text = nil
+        state.send(.getContent(fsid: entry.fsid), "正在读取正文")
+    } else {
+        state.readContentFullDisk(entry: entry)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -148,12 +193,22 @@ struct GlassBackground: NSViewRepresentable {
 
 struct GlassActionBar: View {
     @EnvironmentObject var state: AppState
+    /// 当前悬停的操作条按钮（标题），nil = 无悬停。
+    @State private var hoveredButton: String? = nil
+    @State private var closeHovered = false
 
-    private var single: Bool { state.fSelected.count == 1 }
+    /// 以当前列表里真实可见的选中为准（不用 fSelected.count，见 FilesView.pruneStaleSelection）。
+    private var single: Bool { state.selectedEntries().count == 1 }
+
+    /// 正文可用：仅单选非文件夹（任务 C：bdpan 区与全盘都显示，点后在 readContent 里分流）。
+    private var canReadContent: Bool {
+        guard single, let e = state.selectedEntry() else { return false }
+        return !e.isDir
+    }
 
     var body: some View {
         HStack(spacing: 2) {
-            Text("已选 \(state.fSelected.count) 项")
+            Text("已选 \(state.selectedEntries().count) 项")
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundColor(.white)
                 .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
@@ -170,6 +225,9 @@ struct GlassActionBar: View {
                 if let e = state.selectedEntry() { state.renameBuf = e.name }
             }
             gbButton("详情", "info.circle") { state.detailModal.open = true }
+            gbButton("正文", "doc.text", enabled: canReadContent) {
+                if let e = state.selectedEntry() { readContent(entry: e, state: state) }
+            }
             gbButton("删除", "trash", danger: true) { state.deleteArmed = true }
             Divider()
                 .frame(height: 20)
@@ -181,15 +239,19 @@ struct GlassActionBar: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.white.opacity(0.85))
                     .frame(width: 28, height: 28)
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color.white.opacity(closeHovered ? 0.20 : 0.10)))
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .onHover { closeHovered = $0 }
+            .animation(.easeOut(duration: 0.18), value: closeHovered)
             .padding(.trailing, 8)
         }
         .padding(.vertical, 7)
         .background(GlassBackground())
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
             .strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
         .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
     }
@@ -197,23 +259,28 @@ struct GlassActionBar: View {
     private func gbButton(_ title: String, _ icon: String,
                           enabled: Bool = true, danger: Bool = false,
                           action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let hovered = hoveredButton == title
+        return Button(action: action) {
             Label(title, systemImage: icon)
                 .font(.system(size: 13))
                 .foregroundColor(danger ? Palette.rgba(255, 122, 112) : .white.opacity(0.92))
                 .padding(.horizontal, 11)
                 .padding(.vertical, 7)
-                .background(RoundedRectangle(cornerRadius: 999)
-                    .fill(Color.white.opacity(0.08)))
+                .background(RoundedRectangle(cornerRadius: 999, style: .continuous)
+                    .fill(hovered
+                          ? (danger ? Palette.rgba(255, 69, 58, 46) : Color.white.opacity(0.14))
+                          : Color.white.opacity(0.08)))
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)
+        .onHover { hoveredButton = $0 ? title : nil }
+        .hoverLift(hovered && enabled)
     }
 
     /// 分享：一次只支持一个文件（引擎 share 只接单路径）；多选时提示
     private func openShare() {
-        guard let e = state.selectedEntry(), state.fSelected.count == 1 else {
+        guard let e = state.selectedEntry(), state.selectedEntries().count == 1 else {
             state.fMsg = "分享一次只能选一个文件。"
             return
         }
@@ -239,6 +306,12 @@ struct RowContextMenu: View {
         state.fSelected.contains(entry.path) && state.fSelected.count > 1
     }
 
+    /// 读正文可用：非文件夹，且不是“已在多选里的一行”（多选时禁用；
+    /// 右键点未选中的行会先单选它，见 selectThen，所以那种情况可用）。
+    private var readContentDisabled: Bool {
+        entry.isDir || renameDisabled
+    }
+
     var body: some View {
         Button { selectThen { state.downloadSelected() } } label: {
             Label("下载", systemImage: "arrow.down")
@@ -259,6 +332,10 @@ struct RowContextMenu: View {
         Button { selectThen { state.detailModal.open = true } } label: {
             Label("详情", systemImage: "info.circle")
         }
+        Button { selectThen { readContent(entry: entry, state: state) } } label: {
+            Label("读正文", systemImage: "doc.text")
+        }
+        .disabled(readContentDisabled)
         Divider()
         Button(role: .destructive) { selectThen { state.deleteArmed = true } } label: {
             Label("删除", systemImage: "trash")
@@ -274,7 +351,7 @@ struct RowContextMenu: View {
     }
 
     private func openShare() {
-        guard state.fSelected.count == 1 else {
+        guard state.selectedEntries().count == 1 else {
             state.fMsg = "分享一次只能选一个文件。"
             return
         }
@@ -309,14 +386,18 @@ struct BlankContextMenu: View {
 
 struct FilesGridView: View {
     @EnvironmentObject var state: AppState
+    /// 当前悬停的卡片（FileEntry.id = path），nil = 无悬停。
+    @State private var hoveredId: String? = nil
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 4)
+    /// 设计稿 .fgrid 是 3 列（原来写了 4 列）。
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
 
     var body: some View {
         ScrollView {
             LazyVGrid(columns: columns, spacing: 12) {
                 ForEach(Array(state.filteredItems().enumerated()), id: \.element.id) { i, e in
                     let selected = state.fSelected.contains(e.path)
+                    let hovered = hoveredId == e.id
                     VStack(spacing: 0) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -349,12 +430,17 @@ struct FilesGridView: View {
                     }
                     .frame(maxWidth: .infinity)
                     .frame(height: 168)
-                    .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(selected ? state.pal.accentSoft : state.pal.card))
-                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .background(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .fill(selected ? state.pal.accentSoft
+                              : (hovered ? state.pal.cardHover : state.pal.card)))
+                    .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
                         .strokeBorder(selected ? state.pal.accent : state.pal.stroke,
                                       lineWidth: selected ? 2 : 1))
+                    .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .fill(Color.white.opacity(selected && hovered ? 0.05 : 0)))
                     .contentShape(Rectangle())
+                    .hoverLift(hovered)
+                    .onHover { hoveredId = $0 ? e.id : nil }
                     .transition(.opacity.combined(with: .offset(y: 7)))
                     .animation(.easeOut(duration: 0.32).delay(Double(i) * 0.025),
                                value: state.fCur)
@@ -387,15 +473,18 @@ struct FilesGridView: View {
 
 struct FilesListView: View {
     @EnvironmentObject var state: AppState
+    /// 当前悬停的行（FileEntry.id = path），nil = 无悬停。
+    @State private var hoveredId: String? = nil
 
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 2) {
                 ForEach(Array(state.filteredItems().enumerated()), id: \.element.id) { i, e in
                     let selected = state.fSelected.contains(e.path)
+                    let hovered = hoveredId == e.id
                     HStack(spacing: 12) {
                         ZStack {
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .fill(state.pal.tile)
                                 .frame(width: 36, height: 36)
                             FileGlyph(entry: e, size: 18)
@@ -412,13 +501,18 @@ struct FilesListView: View {
                         Text(fmtTimeShort(e.mtime))
                             .font(.system(size: 12.5))
                             .foregroundColor(state.pal.faint)
-                            .frame(width: 130, alignment: .trailing)
+                            .frame(width: 150, alignment: .trailing)
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 14)
                     .frame(height: 54)
-                    .background(RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(selected ? state.pal.accentSoft : Color.clear))
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(selected ? state.pal.accentSoft
+                              : (hovered ? state.pal.hoverBg : Color.clear)))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color.white.opacity(selected && hovered ? 0.05 : 0)))
                     .contentShape(Rectangle())
+                    .hoverLift(hovered)
+                    .onHover { hoveredId = $0 ? e.id : nil }
                     .transition(.opacity.combined(with: .offset(y: 7)))
                     .animation(.easeOut(duration: 0.32).delay(Double(i) * 0.025),
                                value: state.fCur)
@@ -444,207 +538,19 @@ struct FilesListView: View {
         }
     }
 }
-
 // ---------------------------------------------------------------------------
-// 多选汇总栏（246px，照 v7 详情弹窗的多选汇总）
+// 改名 / 删除确认浮层：原来只在右侧 InspectorView 里有界面（任务 5 删右栏后，
+// 操作条的“重命名 / 删除”只剩触发、点完没地方输入与确认），改成底部浮层面板，
+// 逻辑照 InspectorView 原样搬过来；详情与多选汇总走 DetailModalView（Modals.swift）。
 // ---------------------------------------------------------------------------
 
-struct MultiInspectorView: View {
+struct RenameEditorPanel: View {
     @EnvironmentObject var state: AppState
-    let entries: [FileEntry]
-
-    private var dirs: Int { entries.filter { $0.isDir }.count }
-    private var files: Int { entries.count - dirs }
-    private var totalSize: UInt64 {
-        entries.filter { !$0.isDir }.reduce(0) { $0 + $1.size }
-    }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(LinearGradient(
-                            colors: [Palette.rgba(90, 140, 220, 71), Palette.rgba(40, 60, 110, 56)],
-                            startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .frame(height: 100)
-                    FileGlyph(entry: FileEntry(name: "", path: "", isDir: true), size: 46)
-                }
-                Text("已选 \(entries.count) 项")
-                    .font(.system(size: 16.5, weight: .semibold))
-                    .foregroundColor(state.pal.text)
-                    .padding(.top, 14)
-                Text("多选汇总")
-                    .font(.system(size: 13))
-                    .foregroundColor(state.pal.muted)
-                    .padding(.top, 3)
-                VStack(spacing: 0) {
-                    KVRow(key: "文件夹", value: "\(dirs) 个")
-                    KVRow(key: "文件", value: "\(files) 个")
-                    KVRow(key: "文件总大小", value: files > 0 ? fmtSize(totalSize) : "—")
-                    KVRow(key: "所在路径", value: state.fCur)
-                    KVRow(key: "数据来源", value: state.hasToken ? "全盘 API" : "bdpan 区")
-                }
-                .padding(.top, 6)
-                GhostButton(title: "清空选中") {
-                    state.clearSelection()
-                }
-                .padding(.top, 10)
-            }
-            .padding(16)
-        }
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(state.pal.card))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .strokeBorder(state.pal.stroke, lineWidth: 1))
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 右侧信息栏（246px，照设计稿）
-// ---------------------------------------------------------------------------
-
-struct InspectorView: View {
-    @EnvironmentObject var state: AppState
-    let entry: FileEntry
-
-    private var busy: Bool { state.busy != nil }
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                // 预览块
-                ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(LinearGradient(
-                            colors: [Palette.rgba(90, 140, 220, 71), Palette.rgba(40, 60, 110, 56)],
-                            startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .frame(height: 100)
-                    FileGlyph(entry: entry, size: 46)
-                }
-
-                // 四个动作按钮：修改 / 移动 / 分享 / 删除
-                HStack(spacing: 8) {
-                    actionButton("修改") {
-                        state.renameBuf = entry.name
-                    }
-                    actionButton("移动") {
-                        if state.hasToken {
-                            state.openPickerForMove()
-                        } else {
-                            state.fMsg = "移动需要全盘 API 授权（设置页）。"
-                        }
-                    }
-                    actionButton("分享") {
-                        state.shareModal.open = true
-                        state.shareModal.path = entry.path
-                        state.shareModal.name = entry.name
-                        state.shareModal.period = state.defaultPeriod
-                        state.shareModal.result = nil
-                        state.shareModal.msg = ""
-                    }
-                    Button {
-                        state.deleteArmed = true
-                    } label: {
-                        Image(systemName: "trash")
-                            .font(.system(size: 13))
-                            .foregroundColor(.white)
-                            .frame(width: 44, height: 36)
-                            .background(RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .fill(Palette.rgba(224, 62, 52)))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(busy)
-                }
-                .padding(.top, 12)
-
-                if state.deleteArmed {
-                    VStack(alignment: .leading, spacing: 8) {
-                        let n = state.fSelected.count
-                        Text(n > 1 ? "确认删除选中的 \(n) 项？" : "确认删除「\(entry.name)」？")
-                            .font(.system(size: 13))
-                            .foregroundColor(state.pal.danger)
-                        HStack(spacing: 8) {
-                            SmallButton(title: "确认删除") {
-                                let paths = state.selectedEntries().map { $0.path }
-                                if state.hasToken {
-                                    state.send(.xDelete(paths: paths), "正在删除")
-                                } else {
-                                    let rels = paths.compactMap { $0.dropPrefix("/apps/bdpan/") }
-                                    if !rels.isEmpty {
-                                        state.send(.bdRm(relPaths: rels), "正在删除")
-                                    }
-                                }
-                                state.deleteArmed = false
-                            }
-                            SmallButton(title: "取消") { state.deleteArmed = false }
-                        }
-                    }
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(state.pal.dangerBg))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(state.pal.dangerStroke, lineWidth: 1))
-                    .padding(.top, 10)
-                }
-
-                // 名字（或改名编辑态）
-                if state.renameBuf != nil {
-                    renameEditor
-                } else {
-                    Text(entry.name)
-                        .font(.system(size: 16.5, weight: .semibold))
-                        .foregroundColor(state.pal.text)
-                        .padding(.top, 14)
-                    Text(kindLabel(name: entry.name, category: entry.category, isDir: entry.isDir))
-                        .font(.system(size: 13))
-                        .foregroundColor(state.pal.muted)
-                        .padding(.top, 3)
-                }
-
-                VStack(spacing: 0) {
-                    KVRow(key: "类型", value: kindLabel(name: entry.name, category: entry.category, isDir: entry.isDir))
-                    KVRow(key: "大小", value: entry.isDir ? "—" : fmtSize(entry.size))
-                    KVRow(key: "修改时间", value: fmtTime(entry.mtime))
-                    KVRow(key: "创建时间", value: fmtTime(entry.ctime))
-                    KVRow(key: "路径", value: entry.path)
-                    KVRow(key: "数据来源", value: state.hasToken ? "全盘 API" : "bdpan 区")
-                }
-                .padding(.top, 6)
-
-                // 读正文（仅 bdpan 区文件可用 bdpan get-content）
-                if !entry.isDir && entry.path.hasPrefix("/apps/bdpan/") && !entry.fsid.isEmpty {
-                    GhostButton(title: "读正文", enabled: !busy) {
-                        state.contentModal.open = true
-                        state.contentModal.title = entry.name
-                        state.contentModal.text = nil
-                        state.send(.getContent(fsid: entry.fsid), "正在读取正文")
-                    }
-                    .padding(.top, 10)
-                }
-            }
-            .padding(16)
-        }
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(state.pal.card))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .strokeBorder(state.pal.stroke, lineWidth: 1))
-    }
-
-    private func actionButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 13))
-                .foregroundColor(state.pal.text.opacity(0.85))
-                .frame(maxWidth: .infinity)
-                .frame(height: 36)
-                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(state.pal.segBg))
-        }
-        .buttonStyle(.plain)
-        .disabled(busy)
-    }
-
-    private var renameEditor: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 10) {
             Text("重命名")
-                .font(.system(size: 12.5))
+                .font(.system(size: 13))
                 .foregroundColor(state.pal.muted)
             TextField("", text: Binding(
                 get: { state.renameBuf ?? "" },
@@ -654,25 +560,65 @@ struct InspectorView: View {
             .font(.system(size: 14))
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .background(RoundedRectangle(cornerRadius: 9).fill(state.pal.inputBg))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(state.pal.inputStroke, lineWidth: 1))
-            HStack(spacing: 8) {
-                SmallButton(title: "保存") {
-                    let newName = (state.renameBuf ?? "").trimmingCharacters(in: .whitespaces)
-                    if !newName.isEmpty && newName != entry.name {
-                        if state.hasToken {
-                            state.send(.xRename(path: entry.path, newName: newName), "正在重命名")
-                        } else {
-                            state.fMsg = "重命名需要全盘 API 授权（设置页）。"
-                            state.renameBuf = nil
-                        }
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(state.pal.inputBg))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(state.pal.inputStroke, lineWidth: 1))
+            SmallButton(title: "保存") {
+                guard let entry = state.selectedEntry() else {
+                    state.renameBuf = nil
+                    return
+                }
+                let newName = (state.renameBuf ?? "").trimmingCharacters(in: .whitespaces)
+                if !newName.isEmpty && newName != entry.name {
+                    if state.hasToken {
+                        state.send(.xRename(path: entry.path, newName: newName), "正在重命名")
                     } else {
+                        state.fMsg = "重命名需要全盘 API 授权（设置页）。"
                         state.renameBuf = nil
                     }
+                } else {
+                    state.renameBuf = nil
                 }
-                SmallButton(title: "取消") { state.renameBuf = nil }
             }
+            SmallButton(title: "取消") { state.renameBuf = nil }
         }
-        .padding(.top, 14)
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(state.pal.card))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+            .strokeBorder(state.pal.stroke, lineWidth: 1))
+        .shadow(color: .black.opacity(0.3), radius: 16, y: 6)
+    }
+}
+
+struct DeleteConfirmPanel: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        HStack(spacing: 10) {
+            let n = state.selectedEntries().count
+            Text(n > 1 ? "确认删除选中的 \(n) 项？"
+                       : "确认删除「\(state.selectedEntry()?.name ?? "")」？")
+                .font(.system(size: 13))
+                .foregroundColor(state.pal.danger)
+            Spacer()
+            SmallButton(title: "确认删除") {
+                let paths = state.selectedEntries().map { $0.path }
+                if state.hasToken {
+                    state.send(.xDelete(paths: paths), "正在删除")
+                } else {
+                    let rels = paths.compactMap { $0.dropPrefix("/apps/bdpan/") }
+                    if !rels.isEmpty {
+                        state.send(.bdRm(relPaths: rels), "正在删除")
+                    }
+                }
+                state.deleteArmed = false
+            }
+            .disabled(state.busy != nil)
+            SmallButton(title: "取消") { state.deleteArmed = false }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(state.pal.card))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+            .strokeBorder(state.pal.dangerStroke, lineWidth: 1))
+        .shadow(color: .black.opacity(0.3), radius: 16, y: 6)
     }
 }

@@ -30,7 +30,7 @@ struct TasksView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                PageTitle(title: "传输", sub: "下载与上传任务 · 下载 \(TransferEngine.defaultParallelism) 并发 / 上传 \(state.uploadParallelism) 并发")
+                PageTitle(title: "传输")
 
                 Text("进行中")
                     .font(.system(size: 11))
@@ -145,7 +145,7 @@ struct TaskCard: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(state.pal.tile)
                         .frame(width: 36, height: 36)
                     FileGlyph(entry: FileEntry(name: task.name, path: task.remotePath),
@@ -207,17 +207,12 @@ struct TaskCard: View {
             }
             .padding(.top, 10)
 
-            // 失败态：失败原因 + 说明（已传/已下部分保留，可重试续传）
+            // 失败态：只显示失败原因（报错提示）；重试按钮在上方。
             if isFailed, let msg = task.errorMessage, !msg.isEmpty {
                 Text(msg)
                     .font(.system(size: 12.5))
                     .foregroundColor(state.pal.danger)
                     .padding(.top, 8)
-                Text(isUpload ? "已传分片已保留，点「重试」从断点继续。"
-                              : "已下部分已保留，点「重试」从断点继续，不会从头下载。")
-                    .font(.system(size: 12))
-                    .foregroundColor(state.pal.faint)
-                    .padding(.top, 2)
             }
         }
         .cardStyle(state.pal, padding: 16)
@@ -262,7 +257,7 @@ struct DoneTaskCard: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(state.pal.tile)
                         .frame(width: 36, height: 36)
                     FileGlyph(entry: FileEntry(name: task.name, path: task.remotePath),
@@ -334,7 +329,7 @@ struct RecordTaskCard: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(state.pal.tile)
                         .frame(width: 36, height: 36)
                     FileGlyph(entry: FileEntry(name: task.name, path: task.remotePath),

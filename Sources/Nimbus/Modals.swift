@@ -74,8 +74,8 @@ private struct ModalCard<Content: View>: View {
         }
         .padding(22)
         .frame(width: width)
-        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(state.pal.modal))
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(state.pal.modal))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
             .strokeBorder(state.pal.stroke, lineWidth: 1))
         .shadow(color: .black.opacity(0.5), radius: 30, y: 18)
     }
@@ -150,12 +150,6 @@ struct ShareModalView: View {
                 .padding(.top, 14)
             SegControl(labels: ["自动生成", "自定义"], selection: pwdSel)
                 .padding(.top, 6)
-            if state.shareModal.customPwd {
-                Text("bdpan 引擎的提取码由百度自动生成，暂不支持自定义，将按自动生成处理。")
-                    .font(.system(size: 12))
-                    .foregroundColor(state.pal.faint)
-                    .padding(.top, 8)
-            }
             PrimaryButton(title: "生成分享链接", enabled: state.busy == nil) {
                 state.shareModal.result = nil
                 state.shareModal.msg = ""
@@ -199,9 +193,9 @@ struct ShareModalView: View {
                                value: state.shareModal.result != nil)
                 }
                 .padding(13)
-                .background(RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(state.pal.accentSoft))
-                .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .strokeBorder(Palette.rgba(47, 123, 255, 64), lineWidth: 1))
                 .padding(.top, 14)
                 .transition(.opacity.combined(with: .move(edge: .top)))
@@ -230,6 +224,17 @@ struct ShareModalView: View {
 struct PickerModalView: View {
     @EnvironmentObject var state: AppState
 
+    /// 本次打开选中的目标文件夹（照设计稿 pSel；Models.swift 不在改动清单内，
+    /// 故存在弹窗内部 @State，不动 PickerState 结构）。
+    /// 打开时由调用方设好的 picker.cur 初始化：转存“更改”时是当前 tDest，
+    /// 移动/复制时是 "/"。未显式选中过时确认用所在位置（见 confirm）。
+    @State private var selectedPath: String?
+    /// 待执行的单击（选中）：文件夹单击后等 0.25 秒再选中，
+    /// 其间来了双击就取消——避免双击进入时先闪一下选中态。
+    @State private var pendingSelect: DispatchWorkItem?
+    /// 最近一次双击的时间（与转存行同理，防手势触发顺序颠倒导致误选中）。
+    @State private var lastPickerDoubleTap = Date.distantPast
+
     var body: some View {
         ModalCard(width: 440) {
             ModalHeader(title: state.picker.forMove
@@ -237,20 +242,36 @@ struct PickerModalView: View {
                         : "选择存入位置") {
                 state.picker.open = false
             }
-            HStack(spacing: 6) {
-                Text("当前：")
-                    .font(.system(size: 13))
-                    .foregroundColor(state.pal.muted)
-                Text(state.picker.cur)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundColor(state.pal.text)
-                    .lineLimit(1)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text("所在位置：")
+                        .font(.system(size: 13))
+                        .foregroundColor(state.pal.muted)
+                    Text(state.picker.cur)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(state.pal.text)
+                        .lineLimit(1)
+                }
+                HStack(spacing: 6) {
+                    Text("已选中：")
+                        .font(.system(size: 13))
+                        .foregroundColor(state.pal.muted)
+                    Text(selectedPath ?? state.picker.cur)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(state.pal.accent)
+                        .lineLimit(1)
+                }
+                Text("单击 = 选中 · 双击 = 进入该文件夹")
+                    .font(.system(size: 12))
+                    .foregroundColor(state.pal.faint)
             }
             .padding(.top, 10)
             HStack(spacing: 8) {
-                SmallButton(title: "上级") {
+                SmallButton(title: "上级", enabled: state.picker.cur != "/") {
                     if state.picker.cur != "/" {
                         state.picker.navDirection = -1
+                        // parentPath 已验证："/apps/bdpan"→"/apps"、"/apps"→"/"、"/"→"/"，
+                        // 从 bdpan 区回上级不会进死胡同。
                         state.picker.cur = parentPath(state.picker.cur)
                         state.picker.loaded = false
                         state.loadDir(.picker)
@@ -283,33 +304,60 @@ struct PickerModalView: View {
             ScrollView {
                 VStack(spacing: 0) {
                     if state.picker.loaded && state.picker.dirs.isEmpty {
-                        Text("（没有子文件夹）")
+                        Text("（空文件夹，可以直接存到这里）")
                             .font(.system(size: 13))
                             .foregroundColor(state.pal.faint)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.vertical, 8)
                     }
                     ForEach(state.picker.dirs) { d in
-                        Button {
+                        // 单击 = 选中（高亮 .sel 样式，所在位置不变），
+                        // 双击 = 进入下一层（同时把该文件夹记为已选中，照设计稿）。
+                        let sel = (selectedPath ?? state.picker.cur) == d.path
+                        HStack(spacing: 10) {
+                            Image(systemName: "folder.fill")
+                                .font(.system(size: 17))
+                                .foregroundColor(state.pal.folder)
+                            Text(d.name)
+                                .font(.system(size: 14))
+                                .foregroundColor(state.pal.text)
+                            Spacer()
+                            Text("›")
+                                .font(.system(size: 13))
+                                .foregroundColor(state.pal.faint)
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: 40)
+                        .contentShape(Rectangle())
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(sel ? Palette.rgba(47, 123, 255, 41) : Color.clear)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(sel ? Palette.rgba(47, 123, 255, 166) : Color.clear,
+                                              lineWidth: 1.5)
+                        )
+                        .onTapGesture {
+                            pendingSelect?.cancel()
+                            let work = DispatchWorkItem {
+                                if Date().timeIntervalSince(self.lastPickerDoubleTap) > 0.3 {
+                                    self.selectedPath = d.path
+                                }
+                            }
+                            pendingSelect = work
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+                        }
+                        .onTapGesture(count: 2) {
+                            pendingSelect?.cancel()
+                            pendingSelect = nil
+                            lastPickerDoubleTap = Date()
+                            selectedPath = d.path
                             state.picker.navDirection = 1
                             state.picker.cur = d.path
                             state.picker.loaded = false
                             state.loadDir(.picker)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "folder.fill")
-                                    .font(.system(size: 17))
-                                    .foregroundColor(state.pal.folder)
-                                Text(d.name)
-                                    .font(.system(size: 14))
-                                    .foregroundColor(state.pal.text)
-                                Spacer()
-                            }
-                            .padding(.horizontal, 8)
-                            .frame(height: 40)
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
                     }
                 }
                 // 切目录方向滑动：进下一层从右入、回上一级从左入（v7 pickInF/pickInB，.24s）
@@ -334,7 +382,7 @@ struct PickerModalView: View {
             HStack(spacing: 12) {
                 PrimaryButton(title: state.picker.forMove
                               ? (state.picker.forCopy ? "复制到这里" : "移动到这里")
-                              : "就存这里") {
+                              : "存到这里") {
                     confirm()
                 }
                 GhostButton(title: "取消") {
@@ -343,10 +391,17 @@ struct PickerModalView: View {
             }
             .padding(.top, 14)
         }
+        .onAppear {
+            // 弹窗每次打开都是新实例（@State 随之重置），用调用方设好的 cur 初始化已选中。
+            if selectedPath == nil {
+                selectedPath = state.picker.cur
+            }
+        }
     }
 
     private func confirm() {
-        let dest = state.picker.cur
+        // 已选中优先，未显式选中过则用所在位置（照设计稿 target = pSel || pBrowse）。
+        let dest = selectedPath ?? state.picker.cur
         state.picker.open = false
         if state.picker.forCopy {
             let paths = state.selectedEntries().map { $0.path }
@@ -363,8 +418,8 @@ struct PickerModalView: View {
                 state.send(.xMoveMulti(paths: paths, dest: dest), "正在移动")
             }
         } else {
+            // 改位置成功后不显示任何常驻提示（设计稿注释）。
             state.tDest = dest
-            state.tResult = "存入位置已更新。"
         }
     }
 }
@@ -420,19 +475,15 @@ struct NewFolderModalView: View {
             ModalHeader(title: "新建文件夹") {
                 state.newFolderOpen = false
             }
-            Text("在「\(state.fCur)」下创建")
-                .font(.system(size: 13))
-                .foregroundColor(state.pal.muted)
-                .padding(.top, 14)
             TextField("文件夹名称", text: $state.newFolderName)
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
-                .background(RoundedRectangle(cornerRadius: 10).fill(state.pal.inputBg))
-                .overlay(RoundedRectangle(cornerRadius: 10)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(state.pal.inputBg))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(state.pal.inputStroke, lineWidth: 1))
-                .padding(.top, 10)
+                .padding(.top, 14)
             HStack(spacing: 10) {
                 GhostButton(title: "取消") {
                     state.newFolderOpen = false
@@ -474,7 +525,7 @@ struct DetailModalView: View {
         if entries.count == 1, let it = entries.first {
             VStack(alignment: .leading, spacing: 0) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .fill(LinearGradient(
                             colors: [Palette.rgba(90, 140, 220, 71), Palette.rgba(40, 60, 110, 56)],
                             startPoint: .topLeading, endPoint: .bottomTrailing))

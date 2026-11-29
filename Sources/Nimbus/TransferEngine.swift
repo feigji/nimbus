@@ -24,6 +24,9 @@ import Combine
 // - 失败态：保留 errorMessage、部分文件与状态文件，retry() 从已完成块继续。
 // - 保存位置：引擎绝不自动弹框；UI 层每次调用 promptSaveLocation(defaultName:)
 //   让用户选（用户要求每次下载都弹保存框，默认目录 ~/Downloads）。
+// - 正文预览：fetchTextPreview(fsId:) 只 Range 取文件开头 256KB 解码显示，
+//   不走 bdpan、不下载整个文件；解码链 UTF-8 → GB18030 → latin1，
+//   含 NUL 字节视为二进制、抛“非文本文件，无法预览正文”。
 // - 测试：init 可注入 URLSession / linkFetcher / tokenReader，全程可用假数据，
 //   不需要真实百度账号或 token。
 // ---------------------------------------------------------------------------
@@ -533,14 +536,20 @@ struct DownloadRunner: @unchecked Sendable {
                     continue
                 }
             }
-            guard let chunk = data else {
+            guard data != nil else {
                 throw lastError ?? Fail("分块 \(idx) 下载失败")
             }
             try Task.checkCancellation()
-            try await writer.write(chunk, at: range.lowerBound)
+            // 写完即释放 chunk：chunk 只在 if let 作用域内持有，写完出作用域
+            // 后再把 data 置 nil，12 并发 × 4MB 不再常驻已写分片。
+            let byteCount = data?.count ?? 0
+            if let chunk = data {
+                try await writer.write(chunk, at: range.lowerBound)
+            }
+            data = nil
             let (done, completed) = await queue.complete(idx)
             let (speed, eta) = await tracker.note(
-                bytes: UInt64(chunk.count), doneBytes: done, totalBytes: snapshot.totalBytes)
+                bytes: UInt64(byteCount), doneBytes: done, totalBytes: snapshot.totalBytes)
             let rc = await queue.retryCount()
             events.yield(.progress(doneBytes: done, speedBytesPerSec: speed, etaSeconds: eta,
                                    retryCount: rc, completedChunks: completed))
@@ -612,6 +621,82 @@ final class TransferEngine: ObservableObject {
 
     nonisolated static func defaultTokenReader() -> String? {
         LocalStore.loadToken()
+    }
+
+    /// 拼 token 的 dlink（与 DownloadRunner.authenticatedURL 同逻辑）：
+    /// 只拼串，不打印，token 不进日志。
+    private nonisolated func authenticatedURL(rawDlink: String) -> String {
+        guard let token = tokenReader(), !token.isEmpty else { return rawDlink }
+        let sep = rawDlink.contains("?") ? "&" : "?"
+        return rawDlink + sep + "access_token=" + urlEncode(token)
+    }
+
+    // -- 正文预览（不走 bdpan）：只取文件开头 256KB --
+
+    /// 全盘文件读正文预览（不走 bdpan）：用 linkFetcher 取 filemetas dlink
+    /// （复用 authenticatedURL 拼 token，token 不进日志），对 dlink 发
+    /// Range 请求只取开头 256KB（bytes=0-262143），按 UTF-8 解码；失败
+    /// 则按 GB18030（GBK）/ latin1 兜底；内容含 NUL 字节视为二进制，抛
+    /// Fail("非文本文件，无法预览正文")。服务端忽略 Range 返回全文时也只
+    /// 取前 256KB；超过 256KB 的文件在末尾加“\n\n（仅显示开头部分）”。
+    /// 复用下载会话 session；async，可在后台 Task 里调（nonisolated，
+    /// 不跳回 @MainActor）。大文件/二进制文件不整文件读进内存（只读 256KB）。
+    nonisolated func fetchTextPreview(fsId: Int64) async throws -> String {
+        guard fsId != 0 else {
+            throw Fail("缺少 fs_id，无法取下载链接")
+        }
+        let rawDlink = try await linkFetcher(fsId)
+        guard !rawDlink.isEmpty else {
+            throw Fail("未取到下载链接")
+        }
+        guard let url = URL(string: authenticatedURL(rawDlink: rawDlink)) else {
+            throw Fail("下载链接无效")
+        }
+        var req = URLRequest(url: url)
+        req.setValue("bytes=0-262143", forHTTPHeaderField: "Range")
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            throw Fail("预览请求失败（HTTP \((resp as? HTTPURLResponse)?.statusCode ?? 0)）")
+        }
+        // 206 正常；200（服务端忽略 Range 返回全文）也接受，但只取前 256KB。
+        let previewBytes = 256 * 1024
+        let totalFromRange: Int? = {
+            // Content-Range: "bytes 0-262143/1234567"
+            guard let value = http.value(forHTTPHeaderField: "Content-Range"),
+                  let slash = value.lastIndex(of: "/") else { return nil }
+            return Int(value[value.index(after: slash)...])
+        }()
+        let truncated = data.count > previewBytes
+            || (totalFromRange.map { $0 > previewBytes } ?? false)
+        let head = data.prefix(previewBytes)
+        // 二进制嗅探：含 NUL 字节视为非文本（latin1 对任意字节都能解码，
+        // 不能靠解码失败判断二进制，必须先查 NUL）。
+        guard !head.contains(0) else {
+            throw Fail("非文本文件，无法预览正文")
+        }
+        guard let text = Self.decodePreviewText(head) else {
+            throw Fail("非文本文件，无法预览正文")
+        }
+        return truncated ? text + "\n\n（仅显示开头部分）" : text
+    }
+
+    /// 预览正文解码链：UTF-8 → GB18030（GBK）→ latin1。
+    /// 截断可能切在多字节字符中间：UTF-8 失败时去掉末尾最多 3 字节再试。
+    /// latin1 对任意字节都能解码，所以二进制必须由调用方的 NUL 嗅探先拦。
+    private static func decodePreviewText(_ data: Data) -> String? {
+        if let text = String(data: data, encoding: .utf8) { return text }
+        for drop in 1...3 where data.count > drop {
+            if let text = String(data: data.prefix(data.count - drop), encoding: .utf8) {
+                return text
+            }
+        }
+        // GB18030 的 NSStringEncoding：CFStringConvertEncodingToNSStringEncoding
+        // (kCFStringEncodingGB_18030_2000)，即 0x80000632。
+        let gb18030 = String.Encoding(rawValue:
+            CFStringConvertEncodingToNSStringEncoding(kCFStringEncodingGB_18030_2000))
+        if let text = String(data: data, encoding: gb18030) { return text }
+        return String(data: data, encoding: .isoLatin1)
     }
 
     // -- 保存位置 --

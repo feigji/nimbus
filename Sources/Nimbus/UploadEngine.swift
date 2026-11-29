@@ -42,9 +42,24 @@ import Combine
 //   - precreate 返回的 block_list 语义：本文件按“仍需上传的分片序号”
 //     理解（非空时优先用它算剩余分片）；若真机上它另有含义（如全部
 //     分片），断点恢复会多传/少传，需以真机为准调整 attemptUpload。
-//   - superfile2 的 30 秒超时在 URLSession 上是否对上传体生效、
-//     filename=partseq 是否被服务端接受、成功体是否带 errno 字段，
-//     均以真机为准。
+//     block_list 为空时兜底用本地状态文件恢复（按本地路径+大小+分片
+//     大小+路由匹配，不再只认 uploadId，见 attemptUpload）。
+//   - superfile2 的自适应超时（分片字节/128KB/s，60~600 秒）在 URLSession
+//     上是否对上传体生效、filename=partseq 是否被服务端接受、成功体
+//     是否带 errno 字段，均以真机为准。
+//   - 跨 uploadId 的分片复用是否被服务端接受未经真机验证：若 precreate
+//     在重试时给了新 uploadId 且 block_list 为空，本地状态仍会跳过已传
+//     分片；若随后合并失败，会清掉本地已完成分片记录，下次重试重新上传
+//     （见 attemptUpload 的 resumedAcrossUploadId 处理），不会死循环。
+//
+// 阶段与重试（100% 后失败 / 重试从头开始的修复）：
+// - 失败信息带阶段名：预创建失败 / 分片 N 上传失败 / 合并失败 /
+//   上传成功但归位失败 / 校验失败 + 原文 errno，不再只说“上传失败”。
+// - 状态文件记两个阶段标记：allChunksUploaded（分片全部传完）、created
+//   （合并已成功）。合并/归位/校验阶段失败后重试不再重传分片：
+//   分片全传完时直接用旧 uploadId 重试合并，合并已成功时直接重试归位/
+//   校验；只有分片阶段失败才重传未完成的分片。旧 uploadId 失效导致
+//   合并失败时清掉阶段标记，下次重试走正常 precreate 路径。
 //
 // 其他约定（与任务书一致）：
 // - 分块：默认 4MB（可配，UserDefaults key 见 UploadEngine）；MD5 用
@@ -67,8 +82,10 @@ import Combine
 
 // MARK: - 断点状态文件（统一数据目录 Transfers/UploadStates/ 下的哈希 JSON）
 
-/// 只存恢复上传需要的字段：路径、大小、分片、uploadId、已完成分片、路由。
+/// 只存恢复上传需要的字段：路径、大小、分片、uploadId、已完成分片、路由、
+/// 阶段标记（allChunksUploaded / created，见文件头“阶段与重试”）。
 /// 绝不存 access_token。route 取值 "direct" / "staging"（见文件头）。
+/// allChunksUploaded / created 有默认值，旧版状态文件缺这两个键也能解码。
 /// 文件名 = SHA256("upload:" + 源绝对路径) 前 16 位 hex + .json
 /// （见 LocalStore.transferStateFileURL）。旧版在源文件旁边的
 /// `<文件名>.nimbus-uploading` 只在 load() 恢复时读一次并导入新位置
@@ -83,6 +100,10 @@ struct UploadStateFile: Codable, Sendable {
     var uploadId: String?
     var completedChunks: [Int]
     var route: String = UploadStateFile.routeDirect
+    /// 分片是否已全部传完（attemptUpload 在 worker 组成功后置 true）。
+    var allChunksUploaded: Bool = false
+    /// 合并（createFile）是否已成功（attemptUpload 在 create 成功后置 true）。
+    var created: Bool = false
 
     static let routeDirect = "direct"
     static let routeStaging = "staging"
@@ -280,12 +301,12 @@ struct UploadRunner: @unchecked Sendable {
 
     // MARK: 无权访问判定（回退触发条件）
 
-    /// precreate 报错是否属于“直接上传无权访问”（可回退到 staging）：
+    /// 报错是否属于“直接上传无权访问”（可回退到 staging）：
     /// Fail 文案来自 XpanClient.check()，形如 "…（errno 31064）"，故认
-    /// 31064 / no access / 无权三种信号。注意：目前只有 precreate 阶段的
-    /// 该错误触发回退；superfile2 / createFile 阶段的同类错误按普通失败
-    /// 处理（未验证：若真机上 direct 的 precreate 能过、superfile2 才报
-    /// 31064，需把判定点也扩到 uploadWorker / createFile 处）。
+    /// 31064 / no access / 无权三种信号。run() 对 attemptUpload 任一阶段
+    /// 的该错误都回退 staging（预创建/分片/合并的文案都保留 errno，
+    /// 见“合并失败：…（errno 31064）”）；回退时已传分片不能复用
+    /// （uploadid 变了），从头传 staging。
     static func isNoAccessError(_ error: Error) -> Bool {
         let msg = errString(error)
         if msg.contains("31064") { return true }
@@ -340,7 +361,8 @@ struct UploadRunner: @unchecked Sendable {
                     destDir: destDir, localURL: localURL, chunkSize: chunkSize,
                     parallelism: parallelism, blockList: blockList, events: events)
             } catch {
-                // 直接上传无权 → 回退 staging，任务不标失败。
+                // 直接上传无权（预创建/分片/合并任一阶段文案含 31064 等
+                // 信号）→ 回退 staging，任务不标失败。
                 // 已传的分片不能复用（uploadid 变了），从头传 staging；
                 // 回退事实记在状态文件 route 字段里（UI 上不显示失败）。
                 if route == UploadStateFile.routeDirect, Self.isNoAccessError(error) {
@@ -373,8 +395,19 @@ struct UploadRunner: @unchecked Sendable {
             }
 
             // 完成校验：目标目录下文件存在且大小一致，否则 failed，绝不假成功。
+            // 失败带“校验失败”阶段名；校验失败说明合并结果不可信，清掉
+            // created 标记，下次重试退回合并阶段重做（不重传分片）。
             let destPath = joinPath(destDir, snapshot.name)
-            try await verifyRemoteFile(destDir: destDir, destPath: destPath, totalBytes: total)
+            do {
+                try await verifyRemoteFile(destDir: destDir, destPath: destPath, totalBytes: total)
+            } catch {
+                if let state = UploadStateFile.load(for: localURL), state.created {
+                    var s = state
+                    s.created = false
+                    UploadStateFile.save(s, for: UploadStateFile.stateFileURL(for: localURL))
+                }
+                throw error
+            }
 
             UploadStateFile.delete(for: localURL)
             events.yield(.finished(.done(totalBytes: total)))
@@ -388,9 +421,53 @@ struct UploadRunner: @unchecked Sendable {
 
     // MARK: 单条路由的完整上传：precreate → 分片上传 → create
 
+    /// 读本地上传状态：按本地路径 + staging + 目标目录 + 总大小 + 分片大小
+    /// + 路由校验，**不认 uploadId**——重试时 precreate 可能给新 uploadId，
+    /// 只认 uploadId 会导致全量重传（见 attemptUpload）。
+    private func savedState(for localURL: URL, stagingPath: String, destDir: String,
+                            total: UInt64, chunkSize: Int, route: String) -> UploadStateFile? {
+        guard let state = UploadStateFile.load(for: localURL),
+              state.localPath == localURL.path,
+              state.stagingPath == stagingPath,
+              state.destDir == destDir,
+              state.totalBytes == total,
+              state.chunkSize == chunkSize,
+              state.route == route else { return nil }
+        return state
+    }
+
+    /// 保存阶段标记（allChunksUploaded / created），其他字段沿用传入的状态。
+    private func savePhaseState(_ state: UploadStateFile, for localURL: URL) {
+        UploadStateFile.save(state, for: UploadStateFile.stateFileURL(for: localURL))
+    }
+
+    /// 清掉阶段标记（保留已完成分片）：旧 uploadId 失效、合并失败时用，
+    /// 下次重试走正常 precreate 路径，不再跳阶段。
+    private func clearPhaseMarkers(for localURL: URL, state: UploadStateFile) {
+        var s = state
+        s.allChunksUploaded = false
+        s.created = false
+        savePhaseState(s, for: localURL)
+    }
+
+    /// 清掉已完成分片记录（保留路径等字段）：服务端不接受跨 uploadId 的
+    /// 分片复用、合并因此失败时用，下次重试重新上传分片，不死循环。
+    private func clearCompletedChunks(for localURL: URL, state: UploadStateFile) {
+        var s = state
+        s.completedChunks = []
+        s.allChunksUploaded = false
+        s.created = false
+        s.uploadId = nil
+        savePhaseState(s, for: localURL)
+    }
+
     /// 一条路由（direct 或 staging）的完整上传。
     /// 秒传命中（returnType==2）时直接返回，不调 superfile2 / createFile，
     /// 文件已在该路由的目标路径；归位与校验仍由 run() 在外层做。
+    /// 失败带阶段名：预创建失败 / 分片 N 上传失败 / 合并失败（+ 原文 errno）。
+    /// 阶段续传（见文件头）：分片全传完时跳过 precreate/分片，用旧 uploadId
+    /// 只重试合并；合并已成功时连合并都跳过，直接返回由 run() 做归位/校验。
+    /// 只有分片阶段失败才重传未完成的分片。
     /// - Throws: precreate / 分片 / createFile 的错误；direct 路由的无权
     ///   错误由调用方 run() 识别后回退 staging。
     private func attemptUpload(route: String, snapshot: DownloadTask, stagingPath: String,
@@ -401,9 +478,52 @@ struct UploadRunner: @unchecked Sendable {
         let remotePath = route == UploadStateFile.routeStaging
             ? stagingPath : joinPath(destDir, snapshot.name)
         let total = snapshot.totalBytes
+        let ranges = DownloadTask.chunkRanges(totalBytes: total, chunkSize: chunkSize)
+        let saved = savedState(for: localURL, stagingPath: stagingPath, destDir: destDir,
+                               total: total, chunkSize: chunkSize, route: route)
 
-        // precreate（同步 XpanClient 由默认闭包放 Task.detached 里跑）。
-        let pre = try await precreate(remotePath, total, blockList, 1)
+        // -- 阶段续传：分片已全部传完，直接重试失败的那个阶段，不重传分片 --
+        // 前置条件：有旧 uploadId、已完成分片覆盖全部 range、非 0 字节文件。
+        // created 已是 true 时连合并都跳过，直接返回，run() 做归位/校验；
+        // 否则用旧 uploadId 只重试合并。合并失败说明旧 uploadId 可能已失效，
+        // 清掉阶段标记后抛“合并失败”，下次重试走下面的正常路径（precreate）。
+        // 注意：这里故意不调 precreate——调了就可能拿到新 uploadId，反而
+        // 丢掉旧 uploadId 下已传完的分片；秒传（returnType==2）在这条路上
+        // 不需要判断：文件若已在目标路径，后面的校验会通过。
+        if let saved, saved.allChunksUploaded, let savedUploadId = saved.uploadId,
+           !savedUploadId.isEmpty, !ranges.isEmpty,
+           Set(saved.completedChunks).filter({ $0 >= 0 && $0 < ranges.count }).count == ranges.count {
+            events.yield(.progress(doneBytes: total, speedBytesPerSec: 0, etaSeconds: 0,
+                                   retryCount: snapshot.retryCount,
+                                   completedChunks: Array(0..<ranges.count)))
+            if saved.created {
+                return
+            }
+            do {
+                try await createFile(remotePath, total, blockList, 1)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                clearPhaseMarkers(for: localURL, state: saved)
+                throw Fail("合并失败：\(errString(error))")
+            }
+            var done = saved
+            done.created = true
+            savePhaseState(done, for: localURL)
+            return
+        }
+
+        // -- 正常路径：precreate → 分片上传 → 合并 --
+        // precreate 失败带阶段名；direct 路由的无权错误由 run() 识别后回退 staging。
+        // （CancellationError 不包阶段名，原样抛出，run() 才能判为取消。）
+        let pre: PrecreateResult
+        do {
+            pre = try await precreate(remotePath, total, blockList, 1)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw Fail("预创建失败：\(errString(error))")
+        }
         if pre.returnType == 2 {
             // 秒传命中：文件已在目标路径，无需传片与 create。
             events.yield(.progress(doneBytes: total, speedBytesPerSec: 0, etaSeconds: 0,
@@ -412,24 +532,27 @@ struct UploadRunner: @unchecked Sendable {
             return
         }
         guard let uploadId = pre.uploadId, !uploadId.isEmpty else {
-            throw Fail("预创建上传失败：未返回 uploadid")
+            throw Fail("预创建失败：未返回 uploadid")
         }
 
         // locateUpload 尽力而为：拿上传 host 列表（失败忽略，不影响上传）。
         _ = try? await locateUpload()
 
-        // 断点恢复：服务端剩余列表优先；否则 uploadId 一致时用本地状态文件。
-        // pre.blockList 非空时按“仍需上传的分片序号”理解（未验证，见文件头）；
-        // 为空时不代表无需上传，按本地状态恢复，uploadId 对不上则全量上传。
-        let ranges = DownloadTask.chunkRanges(totalBytes: total, chunkSize: chunkSize)
+        // 断点恢复：服务端剩余列表优先；为空时兜底用本地状态文件（按路径+
+        // 大小+分片大小+路由，不认 uploadId——重试时 precreate 可能给新
+        // uploadId，只认 uploadId 会导致全量重传，这是之前“重试从头开始”
+        // 的根因）。跨 uploadId 复用是否被服务端接受未经真机验证（见文件
+        // 头）：若随后合并失败且本轮未实际上传任何分片，会清掉本地已完成
+        // 分片，下次重试重新上传，不死循环。
         var completed = Set<Int>()
+        var resumedAcrossUploadId = false
         if !pre.blockList.isEmpty {
             let remaining = Set(pre.blockList).filter { $0 >= 0 && $0 < ranges.count }
             completed = Set(0..<ranges.count).subtracting(remaining)
-        } else if let state = UploadStateFile.load(for: localURL),
-                  state.uploadId == uploadId, state.route == route,
-                  state.totalBytes == total, state.chunkSize == chunkSize {
-            completed = Set(state.completedChunks).filter { $0 >= 0 && $0 < ranges.count }
+        } else if let saved {
+            completed = Set(saved.completedChunks).filter { $0 >= 0 && $0 < ranges.count }
+            resumedAcrossUploadId = saved.uploadId != nil && saved.uploadId != uploadId
+                && !completed.isEmpty
         }
 
         let queue = UploadChunkQueue(
@@ -464,11 +587,43 @@ struct UploadRunner: @unchecked Sendable {
             }
         }
 
-        try await createFile(remotePath, total, blockList, 1)
+        // 分片全部传完：记阶段标记（即使随后合并失败，重试也可跳阶段）。
+        if !ranges.isEmpty {
+            savePhaseState(UploadStateFile(
+                version: 1, localPath: localURL.path, stagingPath: stagingPath,
+                destDir: destDir, totalBytes: total, chunkSize: chunkSize,
+                uploadId: uploadId, completedChunks: Array(0..<ranges.count),
+                route: route, allChunksUploaded: true), for: localURL)
+        }
+
+        do {
+            try await createFile(remotePath, total, blockList, 1)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if resumedAcrossUploadId && remainingCount == 0, let saved {
+                // 本轮没实际传片、合并失败：很可能服务端不接受跨 uploadId
+                // 的分片复用，清掉本地已完成分片，下次重试重新上传。
+                clearCompletedChunks(for: localURL, state: saved)
+                throw Fail("合并失败：\(errString(error))（已清除本地断点，下次重试将重新上传分片）")
+            }
+            throw Fail("合并失败：\(errString(error))")
+        }
+        // 合并成功：记 created（归位/校验失败后重试可直接跳到归位/校验）。
+        if !ranges.isEmpty {
+            savePhaseState(UploadStateFile(
+                version: 1, localPath: localURL.path, stagingPath: stagingPath,
+                destDir: destDir, totalBytes: total, chunkSize: chunkSize,
+                uploadId: uploadId, completedChunks: Array(0..<ranges.count),
+                route: route, allChunksUploaded: true, created: true), for: localURL)
+        }
     }
 
     /// 单个 worker：空闲即从队列领下一片，3 次重试，失败原因要具体
     /// （含分片号与最后一次错误原文）；成功后写进度事件。
+    /// 内存：分片 Data 只在单次尝试的 do 作用域内持有，uploader 返回后
+    /// 即释放，不会让已传分片滞留在 worker 栈上（4 并发 × 大分片不再
+    /// 常驻）；chunkMD5s 仍是流式逐片读（见 chunkMD5s），不在此改。
     private func uploadWorker(queue: UploadChunkQueue, reader: UploadChunkReader,
                               tracker: SpeedTracker, ranges: [Range<UInt64>],
                               remotePath: String, uploadId: String,
@@ -482,6 +637,7 @@ struct UploadRunner: @unchecked Sendable {
             for _ in 0..<Self.maxChunkRetries {
                 if Task.isCancelled { throw CancellationError() }
                 do {
+                    // data 的作用域就是这个 do 块：上传成功/失败后即释放。
                     let data = try await reader.readChunk(range: range)
                     guard data.count == expected else {
                         throw Fail("分片 \(idx) 读取长度不符（读到 \(data.count) 字节，期望 \(expected) 字节）")
@@ -516,15 +672,21 @@ struct UploadRunner: @unchecked Sendable {
     }
 
     /// 完成校验：目标目录下文件存在且大小一致。list 本身失败也按失败处理。
+    /// 失败带“校验失败”阶段名（+ 原文 errno），不要只说“上传失败”。
     private func verifyRemoteFile(destDir: String, destPath: String, totalBytes: UInt64) async throws {
-        let items = try await listDir(destDir)
+        let items: [FileEntry]
+        do {
+            items = try await listDir(destDir)
+        } catch {
+            throw Fail("校验失败：读取目标目录失败：\(errString(error))")
+        }
         guard let found = items.first(where: {
             $0.path == destPath || ($0.name == baseName(destPath) && !$0.isDir)
         }) else {
-            throw Fail("上传完成但校验失败：目标目录下找不到文件（\(destPath)）")
+            throw Fail("校验失败：目标目录下找不到文件（\(destPath)）")
         }
         guard found.size == totalBytes else {
-            throw Fail("上传完成但校验失败：远端大小 \(found.size) 字节与本地 \(totalBytes) 字节不一致")
+            throw Fail("校验失败：远端大小 \(found.size) 字节与本地 \(totalBytes) 字节不一致")
         }
     }
 }
@@ -564,8 +726,9 @@ final class UploadEngine: ObservableObject {
     private var runningIds: Set<UUID> = []
 
     /// - Parameters:
-    ///   - session: 注入用（默认 nil，此时 XpanClient 自建 30 秒上传会话；
-    ///     测试可注入带自定义 URLProtocol 的会话，走默认 superfile2）。
+    ///   - session: 注入用（默认 nil，此时 XpanClient 用进程内共享的上传
+    ///     会话，分片超时按大小自适应；测试可注入带自定义 URLProtocol 的
+    ///     会话，走默认 superfile2）。
     ///   - tokenReader / precreate / locateUpload / createFile / uploader /
     ///     moveTo / listDir: 各步闭包（默认走真实 XpanClient）；测试可注入
     ///     返回假数据的闭包。

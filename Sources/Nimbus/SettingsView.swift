@@ -54,7 +54,7 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                PageTitle(title: "设置", sub: "界面、授权与本地数据")
+                PageTitle(title: "设置")
 
                 // 界面与偏好
                 VStack(spacing: 0) {
@@ -78,7 +78,7 @@ struct SettingsView: View {
                         }
                     }
                     Divider().opacity(0.4)
-                    settingRow(title: "上传并发", desc: "单文件同时上传的分片数 · 默认 4") {
+                    settingRow(title: "上传并发", desc: "默认 4") {
                         HStack(spacing: 10) {
                             Text("\(state.uploadParallelism)")
                                 .font(.system(size: 14, weight: .semibold))
@@ -91,7 +91,7 @@ struct SettingsView: View {
                         }
                     }
                     Divider().opacity(0.4)
-                    settingRow(title: "上传分片大小", desc: "分片须在 30 秒内传完，并发太高会失败；SVIP 可试 16 MB") {
+                    settingRow(title: "上传分片大小", desc: "默认 4 MB") {
                         SegControl(labels: ["4 MB", "8 MB", "16 MB", "32 MB"], selection: chunkSizeSel)
                     }
                     Divider().opacity(0.4)
@@ -139,11 +139,6 @@ struct SettingsView: View {
                     Text("全盘 API 授权")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundColor(state.pal.text)
-                    Text("粘贴百度网盘开放平台的 access_token 后，可浏览全盘文件、使用回收站、转存归位与移动文件。令牌只保存在本机（~/Library/Application Support/Nimbus/token.txt，权限 0600），不上传、不随应用分发。")
-                        .font(.system(size: 12.5))
-                        .foregroundColor(state.pal.muted)
-                        .lineSpacing(3)
-                        .padding(.top, 6)
                     if state.hasToken {
                         HStack(spacing: 6) {
                             Text("状态")
@@ -176,8 +171,8 @@ struct SettingsView: View {
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 9)
                                 .frame(maxWidth: 420)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(state.pal.inputBg))
-                                .overlay(RoundedRectangle(cornerRadius: 10)
+                                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(state.pal.inputBg))
+                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
                                     .strokeBorder(state.pal.inputStroke, lineWidth: 1))
                             PrimaryButton(title: "保存并校验",
                                           enabled: !busy && !state.tokenInput.trimmingCharacters(in: .whitespaces).isEmpty) {

@@ -45,17 +45,32 @@ func locateBdpan() -> BdPan? {
 // ---------------------------------------------------------------------------
 
 enum Job {
+    // 登录态检查：bdpan OAuth 的登录态（login.sh 授权的那个登录）。
+    // 注意：有 token 时也不改走 xUinfo，原因见 execute(.whoami) 的注释
+    // （uinfo 字段映射 + 退出登录语义），保留 bdpan 子进程。
     case whoami
+    // 兜底容量（bdpan quota）。有 token 时 refreshQuota() 优先走 xQuota；
+    // 本 Job 只在无 token（refreshQuota 的 else 分支）或 xQuota 失败后才发，
+    // 是 xpan 失败时的 bdpan 兜底——Engine 内不要把它再转回 withXpan，
+    // 否则兜底会在 xpan 刚失败时又调一次 xpan，bdpan 兜底就永远走不到了。
     case quotaBd
+    // bdpan OAuth 登录流程：开放 API 没有“弹浏览器走 OAuth”的等价物，
+    // token 是用户在设置页粘贴的；登录必须走 bdpan 子进程（login.sh）。
     case loginScript
+    // 退出登录：开放 API 没有退出登录接口，只能走 bdpan logout。
     case logout
-    // 转存
+    // 转存：开放 API 没有“分享链接转存”接口，只能走 bdpan transfer。
     case transferList(url: String, pwd: String, sourceDir: String)
     case transferGo(url: String, pwd: String, fsids: [String]?, names: [String], dest: String)
-    // bdpan 区浏览（无全盘 token 时）；dir 为相对 bdpan 区的路径，"" 为根
+    // bdpan 区浏览。仅无 token 时发（loadDir() 有 token 时走 xList）；
+    // 无 token 用户的 fallback，必须保留。
     case lsBd(dir: String, target: ListTarget)
-    // 分享（复合：全盘文件先 copy 到中转区再 bdpan share）
+    // 分享：开放平台的创建分享接口是付费接口，不走它；走 bdpan share。
+    // （全盘文件先由 doShare 用进程内 xpan copy 到中转区，再 bdpan share。）
     case share(fullPath: String, period: Int64)
+    // bdpan 区文件正文（bdpan get-content）。全盘文件不走这里：
+    // FilesView.readContent 只对 /apps/bdpan/ 路径发本 Job，其余走
+    // AppState.readContentFullDisk → TransferEngine.fetchTextPreview（进程内）。
     case getContent(fsid: String)
     // xpan
     case xList(dir: String, target: ListTarget)
@@ -68,9 +83,13 @@ enum Job {
     case xCopy(paths: [String], dest: String)
     case xMkdir(path: String)
     case xDelete(paths: [String])
-    case bdRm(relPaths: [String]) // 无 token 时用 bdpan rm 删除 bdpan 区文件
-    /// 上传：bdpan upload <本地路径> <网盘路径>（skill 文档命令），一次 Job 传多个文件，
+    // 无 token 时用 bdpan rm 删除 bdpan 区文件。仅无 token 时发
+    //（FilesView 删除确认里 hasToken 时走 xDelete）；无 token 用户的 fallback，必须保留。
+    case bdRm(relPaths: [String])
+    /// 上传旧兜底：bdpan upload <本地路径> <网盘路径>（skill 文档命令），一次 Job 传多个文件，
     /// 逐个跑子进程；上传不走 JSON 信封，按进程退出码判结果。
+    /// 现 uploadFiles() 走进程内 UploadEngine（官方 precreate→superfile2→create），
+    /// 本 Job 已无调用方；保留实现作兜底，不再由此入口调用。
     case bdUpload(files: [(local: URL, remote: String)])
     case xRecycleList
     case xRecycleRestore(fsids: [String])
@@ -235,7 +254,8 @@ final class Engine {
         }
     }
 
-    /// 分享复合流程：bdpan 区内直接 share；全盘文件先 copy 到中转区再 share。
+    /// 分享复合流程：全盘文件先用进程内 xpan copy 到中转区，再 bdpan share。
+    /// share 本身只能走 bdpan 子进程（开放平台创建分享是付费接口）。
     private func doShare(fullPath: String, period: Int64) -> Result<(link: String, pwd: String), String> {
         let rel: String
         if let r = fullPath.dropPrefix("/apps/bdpan/") {
@@ -268,6 +288,8 @@ final class Engine {
     }
 
     /// 转存复合流程：bdpan transfer 落 bdpan 区 → 需要时用全盘 API move 归位。
+    /// 转存本身只能走 bdpan 子进程（开放 API 没有分享链接转存接口）；归位那步
+    /// 已走进程内 xpan moveTo，有 token 才归位，无 token 时留在 bdpan 区并提示。
     private func doTransfer(url: String, pwd: String, fsids: [String]?,
                             names: [String], dest: String) -> Result<String, String> {
         var names = names
@@ -375,26 +397,54 @@ final class Engine {
     func execute(_ job: Job) -> JobResult {
         switch job {
         case .whoami:
+            // 精简审计 2026-11-29：有 token 时也不改走 xUinfo，保留 bdpan 子进程。原因：
+            // 1) 字段映射未经真机验证：uinfo 返回 baidu_name/netdisk_name/vip_type/uk，
+            //    没有 whoami 消费方要的 authenticated/is_svip/username 三个字段。
+            //    username 该取 baidu_name 还是 netdisk_name 不确定；is_svip 需由
+            //    vip_type==2 推断（0 普通/1 会员/2 超级会员），该映射只来自公开资料，
+            //    没在真机上对过同一账号的 bdpan whoami；一旦推断错，Dashboard 的
+            //    SVIP 标识和 RootView 的“已连接”判断就跟着错。
+            // 2) 退出登录语义会坏：token 不随 bdpan logout 清除（Settings 里是两个
+            //    独立操作）。若 whoami 有 token 时走 xUinfo，点“退出登录”后重新检查
+            //    登录态仍返回已认证，用户会立刻弹回主界面，退出登录在有 token 时失效。
+            //    bdpan 登录才是本应用的主登录门（OAuth 流程、登录页、NOTICE 安全须知
+            //    里的“退出登录清除本地授权”都指它），token 只是设置页粘贴的附加授权。
+            // 3) 成本极低：whoami 只在启动、退出登录后、Dashboard 30 秒定时器
+            //    （与 refreshQuota 交替）与手动刷新账号时发，不是热路径。
+            // 将来若要切到 xUinfo，前置条件：退出登录同时清 token（产品决策），
+            // 并在真机上对同一账号核对 baidu_name/netdisk_name 与 vip_type 映射。
             return .whoami(runJSON(scene: "检查登录状态", args: ["whoami"]))
         case .quotaBd:
+            // bdpan 兜底容量：有 token 时 refreshQuota() 已优先走 xQuota，
+            // 本 Job 只在无 token 或 xQuota 失败后才发；不要在 Engine 内转 withXpan，
+            // 否则 xQuota 刚失败时兜底又调一次 xpan，bdpan 兜底失效（见 Job 注释）。
             return .quotaBd(runJSON(scene: "查看容量", args: ["quota"]))
         case .loginScript:
+            // 登录 OAuth 是 bdpan 的 OAuth 流程（login.sh），开放 API 无等价物。
             return .loginScript(runLoginScript())
         case .logout:
+            // 开放 API 无退出登录接口，只能走 bdpan logout。
             return .logout(runJSON(scene: "退出登录", args: ["logout"]))
         case .transferList(let url, let pwd, let sourceDir):
+            // 转存是官方开放 API 没有的接口（没有分享链接转存接口），走 bdpan 子进程。
             var args: [String] = ["transfer", "list", url]
             if !pwd.isEmpty { args += ["-p", pwd] }
             if !sourceDir.isEmpty { args += ["--source-dir", sourceDir] }
             return .transferList(runJSON(scene: "浏览分享", args: args))
         case .transferGo(let url, let pwd, let fsids, let names, let dest):
+            // 同上：转存本身走 bdpan；转存后的归位已走进程内 xpan moveTo（见 doTransfer）。
             return .transferGo(doTransfer(url: url, pwd: pwd, fsids: fsids, names: names, dest: dest))
         case .lsBd(let dir, let target):
+            // 仅无 token 时发（loadDir() 有 token 时走 xList）；无 token fallback，保留。
             let args: [String] = dir.isEmpty ? ["ls"] : ["ls", dir]
             return .lsBd(target, runJSON(scene: "浏览文件", args: args))
         case .share(let fullPath, let period):
+            // 分享走 bdpan 子进程：开放平台创建分享是付费接口，不走它。
+            // 全盘文件先 copy 到中转区那步已在 doShare 里走进程内 xpan。
             return .share(doShare(fullPath: fullPath, period: period))
         case .getContent(let fsid):
+            // bdpan 区文件正文：开放 API 没有“取 bdpan 区文件正文”的等价接口，
+            // 且本 Job 只对 /apps/bdpan/ 路径发；全盘文件已走进程内 fetchTextPreview。
             return .getContent(runJSON(scene: "读取正文", args: ["get-content", fsid]))
         case .xList(let dir, let target):
             return .xList(target, withXpan { try $0.list(dir) })
@@ -421,10 +471,13 @@ final class Engine {
         case .xMkdir(let path):
             return .fileOp("mkdir", withXpan { try $0.createDir(path) }.map { _ in "已新建文件夹" })
         case .bdUpload(let files):
+            // 旧兜底（见 Job 注释）：现上传走进程内 UploadEngine，本 Job 已无调用方，保留实现。
             return .fileOp("upload", doUpload(files))
         case .xDelete(let paths):
             return .fileOp("delete", withXpan { try $0.deletePaths(paths) }.map { _ in "已删除（可在回收站恢复）" })
         case .bdRm(let relPaths):
+            // 仅无 token 时发（有 token 的删除走 xDelete）；无 token 用户的 fallback，保留。
+            // 开放 API 的删除（filemanager delete）需要 token，无 token 时只能走 bdpan rm。
             var args: [String] = ["rm"]
             args += relPaths
             args.append("--force")

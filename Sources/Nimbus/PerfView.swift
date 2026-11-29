@@ -36,7 +36,7 @@ struct PerfView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                PageTitle(title: "性能", sub: "Nimbus 自己的资源占用 · 每 1.2 秒平滑刷新")
+                PageTitle(title: "性能")
 
                 HStack(spacing: 16) {
                     VStack(alignment: .leading, spacing: 0) {
@@ -117,10 +117,6 @@ struct PerfView: View {
                               status: state.busy == nil ? "空闲待命" : "运行中",
                               mem: "—", cpu: "—",
                               calls: "\(state.bdCalls) 次", uptime: "—", pal: state.pal)
-                    Text("bdpan 与传输/上传引擎不常驻独立进程：内存/CPU 记在主进程内，表中只列真实调用计数与运行状态；全盘 API 本次请求 \(state.apiCalls) 次。")
-                        .font(.system(size: 12.5))
-                        .foregroundColor(state.pal.faint)
-                        .padding(.top, 10)
                 }
                 .cardStyle(state.pal, padding: 20)
                 .padding(.top, 14)

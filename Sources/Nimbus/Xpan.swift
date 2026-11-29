@@ -23,6 +23,8 @@ let SHARE_RELAY_DIR = "/apps/bdpan/分享中转"
 //     Logs/startup.log         启动日志（原 ~/Library/Logs/BdPan/startup.log）
 //     Transfers/DownloadStates/  下载断点状态 JSON（按目标路径哈希命名）
 //     Transfers/UploadStates/    上传断点状态 JSON（按源路径哈希命名）
+//     Transfers/UploadTmp/       superfile2 流式上传的临时 multipart 文件
+//                                （每分片一个，用完即删；启动时清理残留 .tmp）
 // 除用户自己选的下载目标文件外，不在其他任何地方写文件；不在用户文件
 // 旁边生成 .nimbus-downloading / .nimbus-uploading 侧文件。
 // 其余文件一律通过 LocalStore 取路径，禁止硬编码旧路径。
@@ -57,12 +59,29 @@ enum LocalStore {
             .appendingPathComponent(sub, isDirectory: true)
     }
 
+    /// superfile2 流式上传的临时文件目录：
+    /// Transfers/UploadTmp/<uuid>-<partseq>.tmp（见 XpanClient.superfile2）。
+    static func uploadTmpDir() -> URL {
+        appSupportDir()
+            .appendingPathComponent("Transfers", isDirectory: true)
+            .appendingPathComponent("UploadTmp", isDirectory: true)
+    }
+
     /// 确保根目录及各子目录存在（启动与首次写盘前调用）。
+    /// 顺带清理 UploadTmp 下残留的 .tmp：启动时不可能有正在进行的上传，
+    /// 残留只会是上次崩溃/被杀时没删掉的临时分片文件。
     static func ensureDataDirs() {
         let fm = FileManager.default
         for dir in [appSupportDir(), cacheDir(), logsDir(),
-                    transferStatesDir(.download), transferStatesDir(.upload)] {
+                    transferStatesDir(.download), transferStatesDir(.upload),
+                    uploadTmpDir()] {
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        if let entries = try? fm.contentsOfDirectory(
+            at: uploadTmpDir(), includingPropertiesForKeys: nil) {
+            for e in entries where e.pathExtension == "tmp" {
+                try? fm.removeItem(at: e)
+            }
         }
     }
 
@@ -233,33 +252,45 @@ struct PrecreateResult: Sendable {
 final class XpanClient {
     private let token: String
     private let session: URLSession
-    /// superfile2 专用短超时会话（每分片 30 秒），与上面 60/120 秒的同步
-    /// 会话分开，不改现有 session。调用方也可注入自带 URLProtocol 的会话
-    /// （测试用），注入时直接用注入的会话，不再自建。
+    /// superfile2 专用上传会话，与上面 60/120 秒的同步会话分开。
+    /// 调用方可注入自带 URLProtocol 的会话（测试用），注入时直接用注入的
+    /// 会话，不再自建；不注入时用进程内共享的上传会话（见 sharedUploadSession）。
     private let uploadSession: URLSession
     private let calls: Counter
 
-    init(token: String, calls: Counter, uploadSession: URLSession? = nil) {
-        self.token = token
-        self.calls = calls
-        // ephemeral 会话：不落盘任何缓存/cookie（Nimbus 不在系统缓存目录
-        // 留文件；access_token 走 query 参数，不依赖 cookie）。
+    /// 进程内共享的普通会话：ephemeral，不落盘任何缓存/cookie（Nimbus
+    /// 不在系统缓存目录留文件；access_token 走 query 参数，不依赖 cookie）。
+    /// 之前每次 new XpanClient 都新建一个 URLSession（defaultUploader 每分片
+    /// new 一个客户端，3GB/4MB=768 个分片就是 768 个会话，从不 invalidate），
+    /// 每个会话自带连接池与缓存，是内存与句柄泄漏的根因之一；现在全进程
+    /// 共用这两个会话，随进程结束而释放，不再逐个新建。
+    private static let sharedSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.urlCache = nil
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.timeoutIntervalForRequest = 60
         cfg.timeoutIntervalForResource = 120
-        self.session = URLSession(configuration: cfg)
-        if let uploadSession {
-            self.uploadSession = uploadSession
-        } else {
-            let upCfg = URLSessionConfiguration.ephemeral
-            upCfg.urlCache = nil
-            upCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-            upCfg.timeoutIntervalForRequest = 30
-            upCfg.timeoutIntervalForResource = 30
-            self.uploadSession = URLSession(configuration: upCfg)
-        }
+        return URLSession(configuration: cfg)
+    }()
+
+    /// 进程内共享的上传会话：与 sharedSession 同为 ephemeral、无缓存。
+    /// timeoutIntervalForResource 放宽到 600 秒（自适应超时的上限，见
+    /// uploadTimeout(forByteCount:)）；每请求的 timeoutInterval 由
+    /// superfile2 按分片大小算出后覆盖本配置的 request 超时。
+    private static let sharedUploadSession: URLSession = {
+        let upCfg = URLSessionConfiguration.ephemeral
+        upCfg.urlCache = nil
+        upCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        upCfg.timeoutIntervalForRequest = 600
+        upCfg.timeoutIntervalForResource = 600
+        return URLSession(configuration: upCfg)
+    }()
+
+    init(token: String, calls: Counter, uploadSession: URLSession? = nil) {
+        self.token = token
+        self.calls = calls
+        self.session = Self.sharedSession
+        self.uploadSession = uploadSession ?? Self.sharedUploadSession
     }
 
     private func makeURL(_ path: String, _ params: [(String, String)]) -> String {
@@ -393,7 +424,8 @@ final class XpanClient {
     //
     // 约束（与 filemetas 一致）：同步风格，token 从 LocalStore 读，不进日志；
     // 调用方须在后台队列 / Task.detached 里调用，不要在主线程直接调。
-    // superfile2 例外：本身就是 async，用独立的 30 秒上传会话。
+    // superfile2 例外：本身就是 async，用独立的上传会话（进程内共享，
+    // 见 sharedUploadSession），超时按分片大小自适应（见 uploadTimeout）。
     //
     // 注意：设计前提（用户明确）——百度开放平台 API 可以全盘上传，
     // skill 的 API 只能上传 /apps 目录。所以主流程是直接用本接口上传到
@@ -467,6 +499,15 @@ final class XpanClient {
         ])
     }
 
+    /// 自适应分片超时（秒）：按 128KB/s 估算上行耗时，
+    /// timeout = clamp(分片字节 / 128KB, 最小 60 秒, 最大 600 秒)。
+    /// 4MB 分片约 32 秒→取下限 60 秒；32MB 分片约 256 秒。之前写死 30 秒，
+    /// 上行稍慢的 3GB 大文件分片必超时、重试 3 次仍失败，改后按分片大小算。
+    static func uploadTimeout(forByteCount byteCount: Int) -> TimeInterval {
+        guard byteCount > 0 else { return 60 }
+        return min(600, max(60, Double(byteCount) / 131_072.0))
+    }
+
     /// 上传一个分片：POST https://d.pcs.baidu.com/rest/2.0/pcs/superfile2
     /// ?method=upload&type=tmpfile&path=<urlEncode>&uploadid=<>&partseq=<>
     /// &access_token=<token>，multipart/form-data 单字段 file。
@@ -480,12 +521,27 @@ final class XpanClient {
     ///   --<boundary>--\r\n
     /// 注意：
     /// - filename 直接用 partseq 数字（无扩展名），与百度 PCS superfile2 约定一致。
-    /// - 每个分片 30 秒超时（独立 uploadSession + 每次请求 timeoutInterval=30，
-    ///   不改现有 60/120 秒会话）；超时抛 URLError，由调用方按分片重试。
+    /// - 流式上传：multipart 体先分段写到 LocalStore 数据目录下的临时文件
+    ///   （Transfers/UploadTmp/<uuid>-<partseq>.tmp：header、分片 Data、footer
+    ///   各写一次），再用 uploadSession.upload(for:fromFile:) 流式上传，
+    ///   成功/失败都删临时文件。之前是 multipartBody 把整片 Data 再复制一
+    ///   份拼进一个 Data 当 httpBody，4 并发 × 大分片 + URLSession 持有 =
+    ///   几百 MB；现在内存里不再有第二份分片（multipartBody 已删除）。
+    /// - 超时自适应（见 uploadTimeout）：每请求 timeoutInterval 按分片大小
+    ///   算出（60~600 秒），uploadSession 的 timeoutIntervalForResource
+    ///   也是 600 秒；超时抛 URLError，由调用方按分片重试。
     /// - 成功判定：HTTP 2xx 且返回 JSON 里 errno 缺失或为 0；非 2xx 或
     ///   errno!=0 抛 Fail。成功体通常还带 md5/path，本接口不校验 md5。
+    /// - 失败文案带全上下文：分片号、HTTP 状态（拿不到响应时写“无响应/超时”）、
+    ///   errno（有的话）、分片大小、所用超时秒数；已传进度由调用方
+    ///   UploadEngine 的进度事件写，这里不重复。
     /// - URL 里含 access_token：绝不打印、绝不写日志（本函数无任何日志）。
     func superfile2(path: String, uploadId: String, partseq: Int, data: Data) async throws {
+        let timeout = Self.uploadTimeout(forByteCount: data.count)
+        let sizeText = fmtSize(UInt64(data.count))
+        func fail(_ httpDesc: String, _ reason: String) -> Fail {
+            Fail("分片 \(partseq) 上传失败（\(httpDesc)/超时 \(Int(timeout)) 秒，\(sizeText)）：\(reason)")
+        }
         let urlString = "https://d.pcs.baidu.com/rest/2.0/pcs/superfile2"
             + "?method=upload&type=tmpfile"
             + "&path=\(urlEncode(path))"
@@ -493,39 +549,69 @@ final class XpanClient {
             + "&partseq=\(partseq)"
             + "&access_token=\(urlEncode(token))"
         guard let url = URL(string: urlString) else {
-            throw Fail("分片 \(partseq) 上传地址无效")
+            throw fail("无响应/超时", "上传地址无效")
         }
         let boundary = "NimbusBoundary-\(UUID().uuidString)"
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        req.timeoutInterval = 30
+        req.timeoutInterval = timeout
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        req.httpBody = Self.multipartBody(boundary: boundary, filename: "\(partseq)", data: data)
-        let (respData, resp) = try await uploadSession.data(for: req)
+
+        // multipart 体写临时文件：分段写，不再把整片拷进一个 Data。
+        let tmpDir = LocalStore.uploadTmpDir()
+        do {
+            try FileManager.default.createDirectory(
+                at: tmpDir, withIntermediateDirectories: true)
+        } catch {
+            throw fail("无响应/超时", "无法创建上传临时目录：\(errString(error))")
+        }
+        let tmpURL = tmpDir.appendingPathComponent("\(UUID().uuidString)-\(partseq).tmp")
+        guard FileManager.default.createFile(atPath: tmpURL.path, contents: nil) else {
+            throw fail("无响应/超时", "无法创建上传临时文件")
+        }
+        do {
+            let handle = try FileHandle(forWritingTo: tmpURL)
+            defer { try? handle.close() }
+            try handle.write(contentsOf: Data("--\(boundary)\r\n".utf8))
+            try handle.write(contentsOf: Data(
+                "Content-Disposition: form-data; name=\"file\"; filename=\"\(partseq)\"\r\n".utf8))
+            try handle.write(contentsOf: Data("Content-Type: application/octet-stream\r\n\r\n".utf8))
+            try handle.write(contentsOf: data)
+            try handle.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
+        } catch let f as Fail {
+            try? FileManager.default.removeItem(at: tmpURL)
+            throw f
+        } catch {
+            try? FileManager.default.removeItem(at: tmpURL)
+            throw fail("无响应/超时", "写入上传临时文件失败：\(errString(error))")
+        }
+        // 流式上传：URLSession 直接从临时文件读，不再把请求体驻留内存。
+        // 成功/失败都删临时文件（defer 在函数返回/抛错时执行）。
+        defer { try? FileManager.default.removeItem(at: tmpURL) }
+        let respData: Data
+        let resp: URLResponse
+        do {
+            (respData, resp) = try await uploadSession.upload(for: req, fromFile: tmpURL)
+        } catch {
+            // 超时 / 断网等：URLSession 抛 URLError，无 HTTP 响应。
+            throw fail("无响应/超时", errString(error))
+        }
         guard let http = resp as? HTTPURLResponse else {
-            throw Fail("分片 \(partseq) 上传无响应")
+            throw fail("无响应/超时", "无 HTTP 响应")
         }
         guard (200..<300).contains(http.statusCode) else {
-            throw Fail("分片 \(partseq) 上传失败（HTTP \(http.statusCode)）")
+            let body = String(data: respData, encoding: .utf8) ?? ""
+            let detail = body.isEmpty
+                ? "服务端返回 HTTP \(http.statusCode)"
+                : "服务端返回 HTTP \(http.statusCode)：\(String(body.prefix(200)))"
+            throw fail("HTTP \(http.statusCode)", detail)
         }
         if let parsed = try? JSONSerialization.jsonObject(with: respData),
            let errno = jnum(jval(parsed, "errno"))?.int64Value, errno != 0 {
             let msg = (jval(parsed, "errmsg") as? String).flatMap { $0.isEmpty ? nil : $0 }
                 ?? "分片上传失败"
-            throw Fail("\(msg)（errno \(errno)）")
+            throw fail("HTTP \(http.statusCode)", "\(msg)（errno \(errno)）")
         }
-    }
-
-    /// multipart/form-data 请求体：单字段 file，filename 为调用方传入的值。
-    /// boundary 由调用方生成（UUID，不会出现在分片数据里）；每段之间用 CRLF。
-    private static func multipartBody(boundary: String, filename: String, data: Data) -> Data {
-        var body = Data()
-        body.append(Data("--\(boundary)\r\n".utf8))
-        body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\n".utf8))
-        body.append(Data("Content-Type: application/octet-stream\r\n\r\n".utf8))
-        body.append(data)
-        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
-        return body
     }
 
     func createDir(_ path: String) throws {

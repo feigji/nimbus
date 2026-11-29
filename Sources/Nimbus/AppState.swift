@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import Combine
+import Darwin // 性能采样用 Mach task_info（进程内取数，不起 ps 子进程）
 
 let NOTICE_SUMMARY = """
 安全须知（摘要）
@@ -54,6 +55,11 @@ final class AppState: ObservableObject {
     @Published var whoami: Any? = nil
     @Published var quotaBd: Any? = nil
     @Published var xQuota: (UInt64, UInt64)? = nil
+    /// 容量查询失败原因（两种来源都失败时才有值；成功即清掉）。
+    /// Dashboard 据此显示具体错误 + “重新读取”，不再无限显示“容量读取中…”。
+    @Published var quotaError: String? = nil
+    /// 最近一次全盘 API quota 的失败原文（仅作兜底失败时的合并提示用，不直接展示）。
+    private var lastXQuotaError: String? = nil
     @Published var xUinfo: Any? = nil
     @Published var hasToken = false
 
@@ -278,36 +284,62 @@ final class AppState: ObservableObject {
     }
 
     // -----------------------------------------------------------------------
-    // 性能采样：每 1.2 秒用 ps 读本进程 CPU% 与 RSS（与 Rust 版一致）；
-    // 性能页显示值再用 0.6 秒缓动插值收敛，不整块跳变。
+    // 性能采样：每 1.2 秒进程内用 Mach task_info 读本进程 CPU% 与 RSS，
+    // 不再每 1.2 秒起一个 ps 子进程（与 Rust 版的 ps 做法比：少一次
+    // fork/exec + 管道往返；采样间隔与发布字段名不变，PerfView 不用改）。
+    // 口径说明（真机验证点，见汇总）：
+    // - 内存：TASK_BASIC_INFO 的 resident_size，与 ps rss 是同一量（常驻内存字节数）。
+    // - CPU：同结构里的 user_time + system_time 是本进程累计消耗的 CPU 秒数，
+    //   两次采样差值 / 墙钟间隔 × 100 = 1.2 秒区间平均 %CPU；ps 的 %CPU 是
+    //   衰减平均值，口径不同——稳态下两者一致，CPU 突增/突降后的 1~2 个采样内会有差异。
+    //   多线程时可超过 100%（与 ps 一致：按单核折算，不除以核数）。
     // -----------------------------------------------------------------------
 
+    /// 进程内采样：Mach task_info，一次调用同时取累计 CPU 秒数与常驻内存。
+    /// 失败（正常情况下不会）返回 nil，调用方跳过本次采样、保留上次显示值。
+    private static func sampleProcessUsage() -> (cpuTotal: Double, rssBytes: UInt64)? {
+        var info = task_basic_info_data_t()
+        var count = mach_msg_type_number_t(
+            MemoryLayout<task_basic_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_BASIC_INFO), $0, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return nil }
+        let cpu = Double(info.user_time.seconds) + Double(info.user_time.microseconds) / 1_000_000
+            + Double(info.system_time.seconds) + Double(info.system_time.microseconds) / 1_000_000
+        return (cpu, UInt64(info.resident_size))
+    }
+
     private func startPerfSampler() {
-        let pid = ProcessInfo.processInfo.processIdentifier
+        // 上次采样的累计 CPU 秒数与时刻（只活在 Timer 闭包里，主线程串行访问）。
+        var lastCPU: Double?
+        var lastAt: Date?
         Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
-            DispatchQueue.global(qos: .utility).async {
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: "/bin/ps")
-                p.arguments = ["-o", "%cpu=,rss=", "-p", String(pid)]
-                let pipe = Pipe()
-                p.standardOutput = pipe
-                guard (try? p.run()) != nil else { return }
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                p.waitUntilExit()
-                let s = String(data: data, encoding: .utf8) ?? ""
-                let parts = s.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" })
-                let cpu = parts.first.flatMap { Double($0) } ?? 0
-                let rssKB = parts.dropFirst().first.flatMap { Double($0) } ?? 0
-                Task { @MainActor [weak self] in
-                    guard let self = self else { return }
-                    self.perfCPU = cpu
-                    self.perfMemMB = rssKB / 1024.0
+            // Mach 调用是廉价系统调用，直接在定时器线程做；只把发布跳回主线程。
+            guard let sample = Self.sampleProcessUsage() else { return }
+            let now = Date()
+            var cpu: Double?
+            if let prev = lastCPU, let prevAt = lastAt {
+                let dt = now.timeIntervalSince(prevAt)
+                if dt > 0 { cpu = max(0, (sample.cpuTotal - prev) / dt * 100) }
+            }
+            lastCPU = sample.cpuTotal
+            lastAt = now
+            let memMB = Double(sample.rssBytes) / 1_048_576.0
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                // 首个采样没有“上次”可算差值，CPU 保持上次显示值（初始为 0），只更新内存。
+                if let cpu { self.perfCPU = cpu }
+                self.perfMemMB = memMB
+                if let cpu {
                     self.perfCPUHist.append(cpu)
-                    self.perfMemHist.append(rssKB / 1024.0)
                     if self.perfCPUHist.count > 40 { self.perfCPUHist.removeFirst() }
-                    if self.perfMemHist.count > 40 { self.perfMemHist.removeFirst() }
-                    self.tick = Date()
                 }
+                self.perfMemHist.append(memMB)
+                if self.perfMemHist.count > 40 { self.perfMemHist.removeFirst() }
+                self.tick = Date()
             }
         }
     }
@@ -359,7 +391,7 @@ final class AppState: ObservableObject {
                     screen = .main
                     loginMsg = ""
                     if first {
-                        send(.quotaBd, "正在查询容量")
+                        refreshQuota()
                         if hasToken {
                             sendForce(.xUinfo, "正在连接全盘 API")
                         }
@@ -373,11 +405,27 @@ final class AppState: ObservableObject {
                 loginMsg = "检查登录状态失败：\(e)"
             }
         case .quotaBd(let r):
-            if case .success(let v) = r {
+            switch r {
+            case .success(let v):
                 quotaBd = v
-                if hasToken {
-                    send(.xQuota, "正在查询容量")
-                } else if accountRefreshPending {
+                quotaError = nil
+                lastXQuotaError = nil
+                if accountRefreshPending {
+                    accountRefreshPending = false
+                    send(.whoami, "正在刷新账号")
+                }
+            case .failure(let e):
+                // bdpan 是全盘 API quota 的兜底：只有两边都没拿到数时才报出来。
+                // （xQuota 成功时 storageNumbers 已有值，这里不打扰用户。）
+                if storageNumbers() == nil {
+                    if let xe = lastXQuotaError {
+                        quotaError = "全盘 API 容量查询失败：\(xe)；bdpan 容量查询失败：\(e)"
+                    } else {
+                        quotaError = "容量查询失败：\(e)"
+                    }
+                }
+                lastXQuotaError = nil
+                if accountRefreshPending {
                     accountRefreshPending = false
                     send(.whoami, "正在刷新账号")
                 }
@@ -392,6 +440,8 @@ final class AppState: ObservableObject {
             case .success:
                 whoami = nil
                 quotaBd = nil
+                quotaError = nil
+                lastXQuotaError = nil
                 logoutArmed = false
                 authURL = nil
                 screen = .checking
@@ -427,7 +477,13 @@ final class AppState: ObservableObject {
             switch r {
             case .success(let msg):
                 logActivity("转存：\(msg)")
-                tResult = msg
+                // 转存成功后清空输入与列表（存入位置 tDest 保留），避免旧链接被重复转存。
+                tURL = ""
+                tPwd = ""
+                tItems = []
+                tSelected = []
+                tSourceDir = ""
+                tResult = msg.isEmpty ? "转存成功，已清空。" : "\(msg) 已清空。"
                 fLoaded = false
                 // 转存改了网盘内容：下次文件列表回来后立即刷仪表盘，不等 30 秒定时器。
                 dashRefreshPending = true
@@ -493,10 +549,29 @@ final class AppState: ObservableObject {
             case .failure(let e): tokenMsg = "全盘 API 连接失败：\(e)"
             }
         case .xQuota(let r):
-            if case .success(let q) = r { xQuota = q }
-            if accountRefreshPending {
-                accountRefreshPending = false
-                send(.whoami, "正在刷新账号")
+            switch r {
+            case .success(let q):
+                xQuota = q
+                quotaError = nil
+                lastXQuotaError = nil
+                if accountRefreshPending {
+                    accountRefreshPending = false
+                    send(.whoami, "正在刷新账号")
+                }
+            case .failure(let e):
+                lastXQuotaError = e
+                if quotaBd == nil {
+                    // 全盘 API quota 失败 → bdpan 兜底一次。
+                    // quotaBd 成功/失败分支会接手 accountRefreshPending，
+                    // 这里不再另发 whoami（send 有 busy 守卫，会被丢掉）。
+                    send(.quotaBd, "正在查询容量")
+                } else {
+                    // bdpan 已有数：容量照常显示，不报全盘 API 的错。
+                    if accountRefreshPending {
+                        accountRefreshPending = false
+                        send(.whoami, "正在刷新账号")
+                    }
+                }
             }
         case .share(let r):
             switch r {
@@ -572,6 +647,8 @@ final class AppState: ObservableObject {
             hasToken = false
             xUinfo = nil
             xQuota = nil
+            quotaError = nil
+            lastXQuotaError = nil
             tokenMsg = "已清除全盘 API 授权。"
             fCur = BDPAN_ZONE
             fBack = []
@@ -589,7 +666,7 @@ final class AppState: ObservableObject {
             // 文件操作刚成功：列表已回，立即刷仪表盘 quota（不等 30 秒定时器）。
             if dashRefreshPending {
                 dashRefreshPending = false
-                send(.quotaBd, "正在刷新容量")
+                refreshQuota()
             }
         case .picker:
             picker.dirs = items.filter { $0.isDir }
@@ -708,6 +785,27 @@ final class AppState: ObservableObject {
         loadDir(.files)
     }
 
+    /// 容量刷新：有全盘 API token 时优先走全盘 API quota
+    ///（GET /rest/2.0/xpan/nas?method=quota，返回 total/used，全盘口径），
+    /// 失败时 handle(.xQuota) 再 fallback 到 bdpan quota；无 token 时直接走 bdpan。
+    func refreshQuota() {
+        if hasToken {
+            send(.xQuota, "正在查询容量")
+        } else {
+            send(.quotaBd, "正在查询容量")
+        }
+    }
+
+    /// 转存页「清空」按钮：清链接、提取码、列表、勾选与浏览目录，不清存入位置。
+    func clearTransferInput() {
+        tURL = ""
+        tPwd = ""
+        tItems = []
+        tSelected = []
+        tSourceDir = ""
+        tResult = ""
+    }
+
     /// 选中条目（按当前列表顺序）：详情弹窗 / 检查栏用
     func selectedEntries() -> [FileEntry] {
         let items = filteredItems()
@@ -804,6 +902,29 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// 全盘文件读正文（问题 C 接线）：先弹正文弹窗显示“正在读取正文…”（text = nil），
+    /// 再调传输引擎的 fetchTextPreview(fsId:) 取文本；成功填文本，失败填错误原文。
+    /// 注意：fetchTextPreview 由另一组在 TransferEngine.swift 上加，
+    /// 签名 func fetchTextPreview(fsId: Int64) async throws -> String，本方法只负责接线。
+    func readContentFullDisk(entry: FileEntry) {
+        contentModal.open = true
+        contentModal.title = entry.name
+        contentModal.text = nil
+        guard let fsId = Int64(entry.fsid), fsId != 0 else {
+            contentModal.text = "读取正文失败：缺少文件 id"
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let text = try await self.transferEngine.fetchTextPreview(fsId: fsId)
+                self.contentModal.text = text
+            } catch {
+                self.contentModal.text = "读取正文失败：\(errString(error))"
+            }
+        }
+    }
+
     /// 打开选位置弹窗：移动 / 复制共用
     func openPickerForMove() {
         picker.open = true
@@ -842,14 +963,16 @@ final class AppState: ObservableObject {
         page = pg
         switch pg {
         case .recycle:
-            if !rLoaded && hasToken {
+            // 每次进入回收站都重新拉取（不要只拉一次：删/恢复后回来要看到最新数据）。
+            // send 自带 busy 守卫：正忙时这次请求会被丢掉，下次进入再拉。
+            if hasToken {
                 send(.xRecycleList, "正在加载回收站")
             }
         case .files:
             if !fLoaded { refreshFiles() }
         case .dash:
-            if quotaBd == nil {
-                send(.quotaBd, "正在查询容量")
+            if storageNumbers() == nil {
+                refreshQuota()
             }
         default:
             break

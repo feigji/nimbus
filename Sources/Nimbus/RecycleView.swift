@@ -13,9 +13,6 @@ struct RecycleView: View {
                 Text("回收站")
                     .font(.system(size: 19, weight: .bold))
                     .foregroundColor(state.pal.text)
-                Text("百度网盘回收站 · 删除后保留 10 天（SVIP 更久）")
-                    .font(.system(size: 13))
-                    .foregroundColor(state.pal.muted)
                 Spacer()
                 SmallButton(title: "刷新") {
                     state.rLoaded = false
@@ -59,7 +56,7 @@ struct RecycleView: View {
                         ForEach(state.rItems) { it in
                             HStack(spacing: 13) {
                                 ZStack {
-                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
                                         .fill(state.pal.tile)
                                         .frame(width: 36, height: 36)
                                     FileGlyph(entry: it, size: 18)
@@ -110,7 +107,9 @@ struct RecycleView: View {
         .padding(EdgeInsets(top: 22, leading: 24, bottom: 24, trailing: 24))
         .animation(.easeOut(duration: 0.35), value: state.rItems.isEmpty)
         .onAppear {
-            if state.hasToken && !state.rLoaded && state.busy == nil {
+            // 每次进入回收站页都重新拉取（不要只拉一次）。
+            // send 自带 busy 守卫：正忙时这次请求会被丢掉，下次进入再拉。
+            if state.hasToken {
                 state.send(.xRecycleList, "正在加载回收站")
             }
         }

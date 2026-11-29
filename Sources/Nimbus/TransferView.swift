@@ -3,6 +3,13 @@ import SwiftUI
 struct TransferView: View {
     @EnvironmentObject var state: AppState
 
+    /// 待执行的单击（勾选）：文件夹行单击后等 0.25 秒再勾选，
+    /// 其间来了双击就取消——避免双击进目录时先误勾选一次。
+    @State private var pendingSingleTap: DispatchWorkItem?
+    /// 最近一次双击的时间：单击的延迟任务执行前再核对一次，
+    /// 防止手势触发顺序颠倒时（双击先跑、单击后跑）误把进目录变成勾选。
+    @State private var lastDoubleTap = Date.distantPast
+
     private var busy: Bool { state.busy != nil }
     private var canBrowse: Bool { !busy && !state.tURL.trimmingCharacters(in: .whitespaces).isEmpty }
 
@@ -22,8 +29,8 @@ struct TransferView: View {
                     }
                     .padding(.horizontal, 15)
                     .padding(.vertical, 12)
-                    .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(state.pal.inputBg))
-                    .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(state.pal.inputBg))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .strokeBorder(state.pal.inputStroke, lineWidth: 1))
 
                     TextField("提取码（如有）", text: $state.tPwd)
@@ -32,8 +39,8 @@ struct TransferView: View {
                         .padding(.horizontal, 15)
                         .padding(.vertical, 12)
                         .frame(width: 170)
-                        .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(state.pal.inputBg))
-                        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(state.pal.inputBg))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .strokeBorder(state.pal.inputStroke, lineWidth: 1))
 
                     PrimaryButton(title: "浏览", enabled: canBrowse) {
@@ -59,12 +66,13 @@ struct TransferView: View {
                         .foregroundColor(state.pal.faint)
                     SmallButton(title: "更改") {
                         if state.hasToken {
-                            state.picker.open = true
                             state.picker.forMove = false
                             state.picker.forCopy = false
                             state.picker.navDirection = 1
-                            state.picker.cur = "/"
+                            // 从当前存入位置打开选择器（不要每次重置到 "/"）。
+                            state.picker.cur = state.tDest
                             state.picker.loaded = false
+                            state.picker.open = true
                             state.loadDir(.picker)
                         } else {
                             state.tResult = "更换存入位置需要全盘 API 授权（设置页）；未授权时只能存入 bdpan 区。"
@@ -73,8 +81,8 @@ struct TransferView: View {
                 }
                 .padding(.horizontal, 15)
                 .padding(.vertical, 11)
-                .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(state.pal.inputBg))
-                .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(state.pal.inputBg))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .strokeBorder(state.pal.inputStroke, lineWidth: 1))
                 .padding(.top, 12)
 
@@ -103,34 +111,17 @@ struct TransferView: View {
                 if !state.tItems.isEmpty {
                     VStack(spacing: 0) {
                         ForEach(Array(state.tItems.enumerated()), id: \.element.id) { idx, item in
+                            // 整行单击 = 勾选（文件和文件夹都能勾），双击文件夹 = 进入下一层。
+                            // 勾选框只是行的一部分（不再是单独的 Button），点它同样走整行手势；
+                            // AnimatedCheckmark 的描边动画原样保留。
                             HStack(spacing: 13) {
-                                Button {
-                                    if state.tSelected.contains(item.fsId) {
-                                        state.tSelected.remove(item.fsId)
-                                    } else {
-                                        state.tSelected.insert(item.fsId)
-                                    }
-                                } label: {
-                                    // 勾号描边画出（v7：stroke-dashoffset 23→0，.2s + scale .55→1）
-                                    AnimatedCheckmark(on: state.tSelected.contains(item.fsId),
-                                                      accent: state.pal.accent)
-                                }
-                                .buttonStyle(.plain)
+                                AnimatedCheckmark(on: state.tSelected.contains(item.fsId),
+                                                  accent: state.pal.accent)
 
                                 if item.isDir {
-                                    Button {
-                                        state.tSourceDir = item.path
-                                        state.send(.transferList(
-                                            url: state.tURL.trimmingCharacters(in: .whitespaces),
-                                            pwd: state.tPwd.trimmingCharacters(in: .whitespaces),
-                                            sourceDir: item.path), "正在读取分享内容")
-                                    } label: {
-                                        Text("\(item.name) ›")
-                                            .font(.system(size: 14))
-                                            .foregroundColor(state.pal.text)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(busy)
+                                    Text("\(item.name) ›")
+                                        .font(.system(size: 14))
+                                        .foregroundColor(state.pal.text)
                                     Text("文件夹")
                                         .font(.system(size: 12.5))
                                         .foregroundColor(state.pal.faint)
@@ -148,6 +139,14 @@ struct TransferView: View {
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 12)
+                            .contentShape(Rectangle())
+                            .background(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(state.tSelected.contains(item.fsId)
+                                          ? state.pal.accentSoft : Color.clear)
+                            )
+                            .onTapGesture { rowSingleTap(item) }
+                            .onTapGesture(count: 2) { rowDoubleTap(item) }
                             .transition(.opacity.combined(with: .offset(y: 7)))
                             .animation(.easeOut(duration: 0.3).delay(Double(idx) * 0.025),
                                        value: state.tItems.count)
@@ -186,6 +185,13 @@ struct TransferView: View {
                             state.tSelected.removeAll()
                         }
                     }
+                    // 清空链接、提取码、列表与勾选，不清存入位置；
+                    // 链接和列表都空时禁用（不隐藏，位置固定）。
+                    SmallButton(title: "清空",
+                                enabled: !state.tURL.trimmingCharacters(in: .whitespaces).isEmpty
+                                    || !state.tItems.isEmpty) {
+                        state.clearTransferInput()
+                    }
                 }
                 .padding(.top, 16)
 
@@ -198,6 +204,46 @@ struct TransferView: View {
             }
             .padding(EdgeInsets(top: 22, leading: 24, bottom: 24, trailing: 24))
         }
+    }
+
+    /// 切换一行的勾选
+    private func toggleSelection(_ item: ShareItem) {
+        if state.tSelected.contains(item.fsId) {
+            state.tSelected.remove(item.fsId)
+        } else {
+            state.tSelected.insert(item.fsId)
+        }
+    }
+
+    /// 行单击 = 勾选。文件夹延迟 0.25 秒执行，给双击留出取消窗口；
+    /// 文件没有双击动作，直接勾选，不引入可感知的延迟。
+    private func rowSingleTap(_ item: ShareItem) {
+        if item.isDir {
+            pendingSingleTap?.cancel()
+            let work = DispatchWorkItem {
+                if Date().timeIntervalSince(self.lastDoubleTap) > 0.3 {
+                    self.toggleSelection(item)
+                }
+            }
+            pendingSingleTap = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+        } else {
+            toggleSelection(item)
+        }
+    }
+
+    /// 行双击 = 文件夹进入下一层（同时取消待执行的单击勾选）。
+    private func rowDoubleTap(_ item: ShareItem) {
+        guard item.isDir else { return }
+        pendingSingleTap?.cancel()
+        pendingSingleTap = nil
+        lastDoubleTap = Date()
+        guard !busy else { return }
+        state.tSourceDir = item.path
+        state.send(.transferList(
+            url: state.tURL.trimmingCharacters(in: .whitespaces),
+            pwd: state.tPwd.trimmingCharacters(in: .whitespaces),
+            sourceDir: item.path), "正在读取分享内容")
     }
 }
 

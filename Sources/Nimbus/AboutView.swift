@@ -22,30 +22,27 @@ struct AboutView: View {
                     .font(.system(size: 21, weight: .bold))
                     .foregroundColor(state.pal.text)
                     .padding(.top, 12)
-                Text("版本 0.3.0 · Nimbus for macOS")
+                Text("版本 0.3.0 · Nimbus for 百度网盘（macOS）")
                     .font(.system(size: 13))
                     .foregroundColor(state.pal.muted)
                     .padding(.top, 5)
 
                 VStack(spacing: 0) {
-                    KVRow(key: "这是什么", value: "百度网盘的轻量壳子：转存、分享、全盘管理，小巧顺手")
-                    KVRow(key: "发动机", value: "百度官方 bdpan CLI 3.9.0 + 自研全盘 API")
+                    KVRow(key: "这是什么", value: "百度网盘的轻量桌面端：浏览、转存、分享、传输，只做网盘的事，做到小巧顺手")
+                    KVRow(key: "发动机", value: "百度官方 bdpan CLI 3.9.0 + 自研全盘 API + pcs-transfer 传输引擎")
                     HStack {
                         Text("GitHub")
                             .font(.system(size: 13.5))
                             .foregroundColor(state.pal.muted)
                         Spacer()
                         Button {
-                            state.openURL("https://github.com/feigji/bdpan-shell")
+                            state.openURL("https://github.com/feigji/nimbus")
                         } label: {
-                            Text("github.com/feigji/bdpan-shell")
+                            Text("github.com/feigji/nimbus")
                                 .font(.system(size: 13.5))
                                 .foregroundColor(state.pal.accent)
                         }
                         .buttonStyle(.plain)
-                        Text("（占位，待放）")
-                            .font(.system(size: 12.5))
-                            .foregroundColor(state.pal.faint)
                     }
                     .padding(.vertical, 9)
                     KVRow(key: "出品", value: "念念 × 拜怡晨")
