@@ -1,29 +1,26 @@
 import SwiftUI
 import AppKit
-import ObjectiveC
 
 @main
 struct NimbusApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var state = AppState()
 
-    init() {
-        enableNimbusKeyWindow()
-    }
-
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(state)
         }
-        // 无边框窗口（2026-11-30）：量过截图，系统标题栏窗口的框只有
-        // 约 12pt 圆角，顶上那条浅紫色带就是系统标题栏，不透明，盖住
-        // 了内容顶部的圆角，clipShape/layer 设 28pt 也裁不到它。
-        // 所以窗口直接去掉标题栏（.hiddenTitleBar 只是声明，真正去
-        // 标题栏在 configureNimbusWindow 里删 .titled），形状完全由
-        // 内容决定；红绿灯由 RootView 的 TrafficLightsOverlay 用 SwiftUI
-        // 自己画，拖动走顶栏 DragHandleView。最小尺寸与可缩放行为不变
-        // （.contentMinSize + minSize 980×640）。
+        // 全窗口圆角（照 Clash 那种一体圆角、无直角标题栏条）：
+        // .titleBar 会在窗口顶部画一条系统标题栏（直角、不透明），
+        // RootView 的 clipShape 只能裁 SwiftUI 内容、裁不到它，
+        // 所以顶栏永远是方的。改成 .hiddenTitleBar：标题栏隐藏，
+        // 系统只保留左上角红绿灯（仍由系统画、可点），内容顶到窗口
+        // 边缘，再由 RootView 的 clipShape(28) 统一裁圆角（须与
+        // configureNimbusWindow 里 contentView 的 layer 圆角同值，
+        // 否则露出的是两处里较小的那个）；
+        // 侧边栏顶部已留出红绿灯位置（见 SidebarView）。
+        // 最小尺寸与可缩放行为不变（.contentMinSize + minSize 980×640）。
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
     }
@@ -76,49 +73,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// 让无边框窗口能成为 key 窗口（2026-11-30）：删 .titled 后，
-/// NSWindow 默认 canBecomeKey/canBecomeMain 返回 false（没标题栏的窗口
-/// 默认不能成为 key 窗口），于是整个窗口按“非激活”渲染——设置页的
-/// 毛玻璃滑杆从蓝色变灰就是这个原因（标准 Slider 在非 key 窗口里是
-/// 灰的），搜索框、重命名输入框也收不到键盘输入；自定义红绿灯的点按
-/// 也可能被当成“先激活窗口”吞掉一次。SwiftUI 的 WindowGroup 不让换
-/// NSWindow 子类，所以把 NSWindow 的这两个 getter 换掉：标题是 Nimbus
-/// 的窗口返回 true，其余窗口走原实现。只换一次。
-/// 注意：滑杆本身的代码一个字没动（SettingsView 里就是普通 Slider），
-/// 变灰不是改了设置页，是删标题栏的连带反应。
-private func enableNimbusKeyWindow() {
-    struct Once { static var done = false }
-    guard !Once.done else { return }
-    Once.done = true
-    let cls: AnyClass = NSWindow.self
-    for sel in [#selector(getter: NSWindow.canBecomeKey),
-                #selector(getter: NSWindow.canBecomeMain)] {
-        guard let method = class_getInstanceMethod(cls, sel) else { continue }
-        let originalIMP = method_getImplementation(method)
-        let block: @convention(block) (AnyObject, Selector) -> Bool = { obj, _ in
-            if let window = obj as? NSWindow, window.title == "Nimbus" {
-                return true
-            }
-            typealias Fn = @convention(c) (AnyObject, Selector) -> Bool
-            let fn = unsafeBitCast(originalIMP, to: Fn.self)
-            return fn(obj, sel)
-        }
-        method_setImplementation(method, imp_implementationWithBlock(block))
-    }
-}
-
-/// 无边框窗口配置（原“红绿灯修复”任务 7 的统一入口，AppDelegate 与
-/// WindowAccessor 共用一处，避免两处逻辑分叉）。返回 true 表示本次改动了
-/// 至少一项（调用方据此决定是否下一 runloop 再补设一次）。所有赋值都是
-/// 幂等的：值已对时不写，避免反复触发布局。关键改动（2026-11-30）：
-/// 直接删 .titled——量过截图，系统标题栏窗口的框只有约 12pt 圆角，顶上
-/// 那条浅紫色带就是系统标题栏，不透明，盖住了内容顶部的圆角，
-/// clipShape/layer 设 28pt 也裁不到它；没有标题栏就没有那条带，窗口
-/// 形状完全由内容（RootView clipShape 28 + 下面 contentView layer 28）
-/// 决定。保留 .closable/.miniaturizable/.resizable：窗口可缩放、可成为
-/// key 窗口（键盘输入靠它；红绿灯现在由 SwiftUI 的 TrafficLightsOverlay
-/// 自己画，不再依赖系统按钮）。isMovableByWindowBackground = false 是旧修法：
-/// 三指滑动曾被当成拖窗口，拖动只留给顶栏 DragHandleView。
+/// 红绿灯修复（任务 7）：统一的窗口配置入口，AppDelegate 与 WindowAccessor
+/// 共用一处，避免两处逻辑分叉。返回 true 表示本次改动了至少一项（调用方
+/// 据此决定是否下一 runloop 再补设一次）。所有赋值都是幂等的：值已对时
+/// 不写，避免反复触发布局。关键两项：titlebarAppearsTransparent = true +
+/// styleMask 加入 .fullSizeContentView，让内容区从窗口顶开始、深色背景
+/// 一直延伸到红绿灯下方；再配 backgroundColor = .clear + isOpaque = false，
+/// 标题栏区域不再按系统默认浅色绘制（截图里的浅紫色带就是它）。
+/// 不要改回 .titleBar（会丢圆角）。isMovableByWindowBackground = false
+/// 是旧修法：三指滑动曾被当成拖窗口，拖动只留给顶栏 DragHandleView。
 /// 全部是 macOS 13 可用 API。
 @discardableResult
 func configureNimbusWindow(_ window: NSWindow) -> Bool {
@@ -130,27 +93,21 @@ func configureNimbusWindow(_ window: NSWindow) -> Bool {
     if window.backgroundColor?.isEqual(NSColor.clear) != true {
         window.backgroundColor = .clear; changed = true
     }
+    if !window.titlebarAppearsTransparent {
+        window.titlebarAppearsTransparent = true; changed = true
+    }
+    if !window.styleMask.contains(.fullSizeContentView) {
+        window.styleMask.insert(.fullSizeContentView); changed = true
+    }
     if window.isMovableByWindowBackground {
         window.isMovableByWindowBackground = false; changed = true
     }
-    if window.styleMask.contains(.titled) {
-        window.styleMask.remove(.titled); changed = true
-    }
-    if !window.styleMask.contains(.resizable) {
-        window.styleMask.insert(.resizable); changed = true
-    }
-    if !window.styleMask.contains(.closable) {
-        window.styleMask.insert(.closable); changed = true
-    }
-    if !window.styleMask.contains(.miniaturizable) {
-        window.styleMask.insert(.miniaturizable); changed = true
-    }
     // 整个窗口外层圆角（2026-11-29 用户要求：按苹果的来、再大再圆润，
-    // 包括红绿灯那一侧）：本窗口已是透明底（isOpaque=false、
-    // backgroundColor=.clear）+ 无标题栏，所以直接给内容视图的 layer
-    // 设圆角并裁剪，四个角一起变圆。取 28pt：比系统默认大近三倍，
-    // 红绿灯按钮（左上角约 20pt 处）仍在裁剪圆弧内，不会被切掉；
-    // 窗口阴影仍按系统轮廓画，几乎看不出差别。
+    // 包括红绿灯那一侧）：系统标题栏窗口默认只有约 10pt 圆角；本窗口
+    // 已是透明底（isOpaque=false、backgroundColor=.clear）+ 内容铺满
+    // 标题栏，所以直接给内容视图的 layer 设圆角并裁剪，四个角一起变圆。
+    // 取 28pt：比系统默认大近三倍，红绿灯按钮（左上角约 20pt 处）仍在
+    // 裁剪圆弧内，不会被切掉；窗口阴影仍按系统轮廓画，几乎看不出差别。
     if let contentView = window.contentView {
         contentView.wantsLayer = true
         if contentView.layer?.cornerRadius != 28 {
@@ -162,6 +119,7 @@ func configureNimbusWindow(_ window: NSWindow) -> Bool {
     }
     return changed
 }
+
 /// 红绿灯修复（任务 7）：挂在视图层级里的窗口配置器（挂在 RootView 最外层）。
 /// 根因见下：AppDelegate 的 applicationDidFinishLaunching + DispatchQueue.main.async
 /// 遍历 NSApp.windows 不可靠——SwiftUI 的 WindowGroup 窗口是懒创建的，delegate

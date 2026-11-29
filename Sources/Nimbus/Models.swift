@@ -32,7 +32,7 @@ enum Screen: Equatable {
 }
 
 enum ThemeSel: Equatable {
-    case dark, light, system
+    case dark, light, system, transparent
 }
 
 /// 列表类任务的结果去向：文件页主列表，或文件夹选择弹窗

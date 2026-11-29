@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 
 struct RootView: View {
     @EnvironmentObject var state: AppState
@@ -7,7 +6,7 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
-            BackgroundView(pal: state.pal, dark: state.dark, glass: state.glassLevel)
+            BackgroundView(pal: state.pal, dark: state.dark, glass: state.glassLevel, transparent: state.theme == .transparent)
 
             // 进主页面的过渡：登录页淡出 + 主界面淡入上浮（.45s），不要刷一下直接切。
             // Checking → Login → Main 都走同一套过渡；macOS 13 可用 API，
@@ -32,21 +31,19 @@ struct RootView: View {
 
             ModalsOverlay()
         }
-        // 红绿灯挂在最外层 overlay（所有页面都有，登录页也不例外）：
-        // 见下面 TrafficLightsOverlay。
-        .overlay(alignment: .topLeading) { TrafficLightsOverlay() }
         // 红绿灯修复（任务 7）：WindowAccessor 挂在 RootView 最外层，不随
         // 登录/主界面切换而卸载；它的 NSView 一进窗口就配好真窗口，
         // 配置逻辑见 NimbusApp.swift 的 configureNimbusWindow。
         .background(WindowAccessorView())
         .frame(minWidth: 980, idealWidth: 1180, minHeight: 640, idealHeight: 760)
-        // 窗口圆角：窗口已无标题栏（configureNimbusWindow 删 .titled，
-        // 见 NimbusApp.swift），没有系统标题栏条可盖圆角；内容背景
-        // （BackgroundView / 侧边栏）是方形铺满窗口的，在最外层裁成
-        // 28pt 连续圆角（2026-11-30 用户反馈圆角还是小：之前这里只裁
-        // 17pt，NimbusApp 里 contentView 的 layer 设了 28pt 也没用——
-        // SwiftUI 内容先被 clipShape 裁到 17pt，窗口实际露出来的就是
-        // 17pt；两处必须改成同一个数）。
+        // 窗口圆角：窗口是 .hiddenTitleBar（见 NimbusApp.swift），系统
+        // 标题栏条仍在顶部（约 12pt 框圆角，顶上那条带子是它；无边框方案
+        // 试过三版，红绿灯位置/灰滑杆/红绿灯不显示轮番出问题，2026-11-30
+        // 用户决定用回系统标题栏）。内容背景（BackgroundView / 侧边栏）
+        // 是方形铺满窗口的，在最外层裁成 28pt 连续圆角（2026-11-30 用户
+        // 反馈圆角还是小：之前这里只裁 17pt，NimbusApp 里 contentView
+        // 的 layer 设了 28pt 也没用——SwiftUI 内容先被 clipShape 裁到
+        // 17pt，窗口实际露出来的就是 17pt；两处必须改成同一个数）。
         // 弹窗居中于窗口，最宽 560pt、最小窗口 980×640 时离四角最近也
         // 有约 65pt（含 30pt 阴影），28pt 只裁四角 28pt 区域，不会裁到
         // 弹窗；窗口阴影由系统画在窗框外，也不受影响。红绿灯在左上约
@@ -59,72 +56,6 @@ struct RootView: View {
         .onAppear { state.systemDark = (colorScheme == .dark) }
         .onChange(of: colorScheme) { newValue in
             state.systemDark = (newValue == .dark)
-        }
-    }
-}
-
-/// 红绿灯（2026-11-30 v0.4.15）：改用 SwiftUI 自己画。
-/// 之前走 AppKit 子视图（standardWindowButton + 自绘圆装进容器挂在
-/// contentView 上）先后出了两个问题：v0.4.12 位置算错跑左下角，
-/// v0.4.14 干脆不显示（系统按钮在无标题栏窗口里可能被隐藏或根本不创建，
-/// 子视图层级也可能被 SwiftUI 内容盖住）。overlay 挂在 RootView 最外层，
-/// 一定在内容上面，不依赖系统按钮、不依赖坐标原点。
-/// 三个 12pt 圆（红/黄/绿），悬停显示 ×/−/+；点按关/最小化/缩放。
-/// 圆之间 8pt 间距，整体 offset 到左上 (12, 8)；overlay 本身只占
-/// 52×12 的框，框外点按会落到下面的拖拽手柄上。
-struct TrafficLightsOverlay: View {
-    @State private var hovered: Int? = nil
-
-    var body: some View {
-        HStack(spacing: 8) {
-            ForEach(0..<3) { kind in
-                ZStack {
-                    Circle().fill(TrafficLightAction.color(kind))
-                    Circle()
-                        .fill(LinearGradient(
-                            colors: [.white.opacity(0.22), .clear],
-                            startPoint: .top, endPoint: .center))
-                    if hovered == kind {
-                        Text(TrafficLightAction.glyph(kind))
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(.black.opacity(0.55))
-                    }
-                }
-                .frame(width: 12, height: 12)
-                .onHover { hovered = $0 ? kind : nil }
-                .onTapGesture { TrafficLightAction.perform(kind) }
-            }
-        }
-        .offset(x: 12, y: 8)
-    }
-}
-
-enum TrafficLightAction {
-    static func color(_ kind: Int) -> Color {
-        switch kind {
-        case 0: return Color(red: 1.0, green: 0.373, blue: 0.341)
-        case 1: return Color(red: 0.996, green: 0.737, blue: 0.180)
-        default: return Color(red: 0.157, green: 0.784, blue: 0.251)
-        }
-    }
-
-    static func glyph(_ kind: Int) -> String {
-        switch kind {
-        case 0: return "×"
-        case 1: return "−"
-        default: return "+"
-        }
-    }
-
-    static func perform(_ kind: Int) {
-        // NSApp 本身就是全局的 NSApplication 实例，没有 .shared，
-        // 直接用 NSApp.keyWindow（v0.4.15 run 53 编译错误就是这里
-        // 写了 NSApp.shared）。
-        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
-        switch kind {
-        case 0: window.close()
-        case 1: window.miniaturize(nil)
-        default: window.zoom(nil)
         }
     }
 }
@@ -182,11 +113,6 @@ struct SidebarView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // 顶部拖拽手柄（无边框窗口用）：28pt 高、通栏宽的透明视图，
-            // 点空白处拖动窗口；红绿灯按钮在它上面（AppKit 层），点灯不受影响。
-            // 这里顶栏留白从 36pt 改成 8pt：28（手柄）+ 8 = 原来的 36，
-            // 品牌行位置不变。
-            DragHandleView().frame(height: 28)
             // 品牌
             HStack(spacing: 10) {
                 ZStack {
@@ -250,14 +176,11 @@ struct SidebarView: View {
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(state.pal.stroke, lineWidth: 1))
         }
-        // 顶部留空给红绿灯：红绿灯由 TrafficLightsOverlay 画在
-        // 左上角（约 8~20pt 高、12~64pt 宽），内容顶到窗口边缘；
+        // 顶部留空给系统红绿灯：.hiddenTitleBar 后红绿灯仍由系统画在
+        // 左上角（约 12~24pt 高、12~76pt 宽），内容顶到窗口边缘；
         // 品牌行顶到 18pt 会压住红绿灯，照设计稿侧边栏的 traffic 行
         // （设计稿里红绿灯占一行）留 36pt，品牌行落到红绿灯下方。
-        // 顶部 28pt 是拖拽手柄（DragHandleView，与顶栏同款）：无边框后
-        // 标题栏没了，侧边栏顶上这块空白也要能拖窗口；手柄是 VStack
-        // 的直接子项（不是 background），在侧边栏底色前面，能收到点击。
-        .padding(EdgeInsets(top: 8, leading: 14, bottom: 16, trailing: 14))
+        .padding(EdgeInsets(top: 36, leading: 14, bottom: 16, trailing: 14))
         .background(state.pal.sidebar)
         .overlay(Rectangle().fill(state.pal.stroke).frame(width: 1), alignment: .trailing)
     }

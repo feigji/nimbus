@@ -100,6 +100,70 @@ struct Palette {
         modal: rgba(250, 250, 252, 248),
         folder: rgba(47, 123, 255)
     )
+
+    /// 透明主题·深底（2026-11-30）：整窗看桌面。字还是白的（跟系统深色走），
+    /// 卡片/侧边栏/输入框的底降到约 1/4 不透明度，桌面靠毛玻璃透上来；
+    /// 描边略加粗一点，免得字和卡片在花壁纸上分不清。弹窗（modal）保持
+    /// 几乎不透，字多的地方不能透。
+    static let transparentDark = Palette(
+        bgBase: rgba(38, 35, 46),
+        glowBlue: rgba(64, 120, 220),
+        glowPurple: rgba(150, 70, 160),
+        glowTeal: rgba(50, 160, 140),
+        sidebar: rgba(20, 18, 26, 55),
+        card: rgba(16, 15, 22, 60),
+        cardHover: rgba(30, 29, 40, 90),
+        tile: rgba(70, 110, 190, 60),
+        stroke: rgba(255, 255, 255, 22),
+        text: rgba(242, 242, 245),
+        muted: rgba(255, 255, 255, 128),
+        faint: rgba(255, 255, 255, 97),
+        accent: rgba(47, 123, 255),
+        accentSoft: rgba(47, 123, 255, 46),
+        danger: rgba(255, 107, 98),
+        dangerBg: rgba(255, 69, 58, 30),
+        dangerStroke: rgba(255, 69, 58, 89),
+        inputBg: rgba(12, 11, 18, 80),
+        inputStroke: rgba(255, 255, 255, 30),
+        segBg: rgba(255, 255, 255, 14),
+        segOn: rgba(255, 255, 255, 30),
+        hoverBg: rgba(255, 255, 255, 14),
+        green: rgba(94, 234, 160),
+        gold: rgba(255, 207, 107),
+        modal: rgba(30, 28, 40, 245),
+        folder: rgba(63, 157, 255)
+    )
+
+    /// 透明主题·浅底（2026-11-30）：字是深色的（跟系统浅色走），
+    /// 卡片/侧边栏是半透明白，桌面透上来；其余同 transparentDark。
+    static let transparentLight = Palette(
+        bgBase: rgba(228, 230, 238),
+        glowBlue: rgba(140, 180, 255),
+        glowPurple: rgba(210, 160, 230),
+        glowTeal: rgba(150, 220, 200),
+        sidebar: rgba(255, 255, 255, 70),
+        card: rgba(255, 255, 255, 75),
+        cardHover: rgba(255, 255, 255, 110),
+        tile: rgba(70, 110, 190, 40),
+        stroke: rgba(30, 30, 60, 32),
+        text: rgba(28, 28, 36),
+        muted: rgba(28, 28, 36, 140),
+        faint: rgba(28, 28, 36, 105),
+        accent: rgba(47, 123, 255),
+        accentSoft: rgba(47, 123, 255, 36),
+        danger: rgba(214, 48, 39),
+        dangerBg: rgba(255, 69, 58, 20),
+        dangerStroke: rgba(255, 69, 58, 70),
+        inputBg: rgba(255, 255, 255, 85),
+        inputStroke: rgba(30, 30, 60, 42),
+        segBg: rgba(30, 30, 60, 12),
+        segOn: rgba(255, 255, 255, 120),
+        hoverBg: rgba(30, 30, 60, 14),
+        green: rgba(24, 150, 80),
+        gold: rgba(176, 124, 16),
+        modal: rgba(250, 250, 252, 248),
+        folder: rgba(47, 123, 255)
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -130,6 +194,10 @@ struct BackgroundView: View {
     /// 毛玻璃程度 0.3...1.0（设置页滑杆）：NSVisualEffectView 的 material 没有数值化模糊强度，
     /// 这里用它缩放背景渐变与三团柔光的不透明度，值越大背景越实、毛玻璃感越弱。
     var glass: Double = 0.65
+    /// 透明主题（2026-11-30）：整窗看桌面。渐变与柔光几乎全关（只留一点点
+    /// 底色兜字），桌面靠 NSVisualEffectView 的模糊透上来；glass 滑杆仍按
+    /// 比例缩放剩下这点底色。
+    var transparent: Bool = false
 
     var body: some View {
         ZStack {
@@ -141,18 +209,20 @@ struct BackgroundView: View {
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
-            .opacity((dark ? 0.88 : 0.9) * (0.55 + 0.45 * glass))
+            .opacity(transparent ? 0.10 * glass : (dark ? 0.88 : 0.9) * (0.55 + 0.45 * glass))
             GeometryReader { geo in
                 let w = geo.size.width
                 let h = geo.size.height
+                // 透明主题下柔光只剩 15%，几乎看不见，只留一点点色彩倾向。
+                let glowScale = transparent ? 0.15 : 1.0
                 ZStack {
-                    glow(color: pal.glowBlue, opacity: (dark ? 0.20 : 0.35) * glass)
+                    glow(color: pal.glowBlue, opacity: (dark ? 0.20 : 0.35) * glass * glowScale)
                         .frame(width: 560, height: 400)
                         .position(x: w * 0.78, y: h * 0.30)
-                    glow(color: pal.glowPurple, opacity: (dark ? 0.14 : 0.30) * glass)
+                    glow(color: pal.glowPurple, opacity: (dark ? 0.14 : 0.30) * glass * glowScale)
                         .frame(width: 500, height: 370)
                         .position(x: w * 0.55, y: h * 0.85)
-                    glow(color: pal.glowTeal, opacity: (dark ? 0.10 : 0.28) * glass)
+                    glow(color: pal.glowTeal, opacity: (dark ? 0.10 : 0.28) * glass * glowScale)
                         .frame(width: 400, height: 300)
                         .position(x: w * 0.30, y: h * 0.60)
                 }

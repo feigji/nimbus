@@ -54,9 +54,19 @@ final class AppState: ObservableObject {
         case .dark: return true
         case .light: return false
         case .system: return systemDark
+        // 透明主题跟随系统定深浅（字是白是黑看系统），透不透看调色板：
+        // 桌面壁纸深浅不定，跟系统走最不容易把字淹没。
+        case .transparent: return systemDark
         }
     }
-    var pal: Palette { dark ? Palette.dark : Palette.light }
+    /// 透明主题用透明调色板（卡片/侧边栏半透明，桌面靠毛玻璃透上来），
+    /// 其余主题用原来的深/浅调色板。
+    var pal: Palette {
+        if theme == .transparent {
+            return dark ? Palette.transparentDark : Palette.transparentLight
+        }
+        return dark ? Palette.dark : Palette.light
+    }
 
     // 账号
     @Published var whoami: Any? = nil
@@ -266,6 +276,7 @@ final class AppState: ObservableObject {
         switch jval(v, "theme") as? String {
         case "light": theme = .light
         case "system": theme = .system
+        case "transparent": theme = .transparent
         default: break
         }
         if let p = jnum(jval(v, "period"))?.int64Value, [Int64(0), 1, 7, 30].contains(p) {
@@ -289,6 +300,7 @@ final class AppState: ObservableObject {
         case .dark: t = "dark"
         case .light: t = "light"
         case .system: t = "system"
+        case .transparent: t = "transparent"
         }
         let v: [String: Any] = ["theme": t, "period": NSNumber(value: defaultPeriod),
                                 "glass": NSNumber(value: glassLevel),
