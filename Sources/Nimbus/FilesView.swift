@@ -216,7 +216,7 @@ struct ShareIconView: View {
                 p.move(to: CGPoint(x: 8.3 * s, y: 13.2 * s))
                 p.addLine(to: CGPoint(x: 15.3 * s, y: 17.2 * s))
             }
-            .stroke(lineWidth: 2 * s, lineCap: .round)
+            .stroke(style: StrokeStyle(lineWidth: 2 * s, lineCap: .round))
             Circle()
                 .stroke(lineWidth: 2 * s)
                 .frame(width: 5.2 * s, height: 5.2 * s)
