@@ -142,10 +142,20 @@ private func ensureTrafficLights(_ window: NSWindow) {
         holder = existing
     } else {
         holder = TrafficLightsView(frame: .zero)
-        holder.autoresizingMask = [.maxXMargin, .minYMargin]
+        // 位置改用锚点钉在左上（2026-11-30 修复红绿灯跑左下角）：
+        // 之前用 y = bounds.height - 28 算位置，是按左下角原点算的，
+        // 但窗口的 contentView 是 NSHostingView（翻转坐标，左上角原点），
+        // 28pt 顶栏就落到了窗口底部。topAnchor/leadingAnchor 是语义锚点，
+        // 不管翻不翻转都钉在左上角，不再手算 y。
+        holder.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(holder)
+        NSLayoutConstraint.activate([
+            holder.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            holder.topAnchor.constraint(equalTo: contentView.topAnchor),
+            holder.widthAnchor.constraint(equalToConstant: 76),
+            holder.heightAnchor.constraint(equalToConstant: 28),
+        ])
     }
-    holder.frame = NSRect(x: 0, y: contentView.bounds.height - 28, width: 76, height: 28)
     let specs: [(NSWindow.ButtonType, Int, CGFloat, NSColor, String, Selector)] = [
         (.closeButton, 0, 12, NSColor(red: 1.0, green: 0.373, blue: 0.341, alpha: 1), "×", #selector(TrafficLightsView.closeClicked)),
         (.miniaturizeButton, 1, 32, NSColor(red: 0.996, green: 0.737, blue: 0.180, alpha: 1), "−", #selector(TrafficLightsView.miniaturizeClicked)),
