@@ -8,12 +8,19 @@ struct DashboardView: View {
             VStack(alignment: .leading, spacing: 0) {
                 PageTitle(title: "首页")
 
-                HStack(alignment: .top, spacing: 16) {
-                    storageCard
-                        .frame(maxWidth: .infinity)
-                    accountCard
-                        .frame(width: 300)
+                // 首页第一行与下面三张快捷卡整体对齐：存储卡占 2 列、账号卡占 1 列，
+                // 与快捷行的三等分断点完全重合。之前存储卡自适应、账号卡定宽 300，
+                // 断点与快捷行的三等分对不上，看着整体宽度不对齐。
+                // 总高 168 = 内容 132 + 上下各 18 内边距（见两卡的 .frame(height:132)）。
+                GeometryReader { geo in
+                    HStack(alignment: .top, spacing: 16) {
+                        storageCard
+                            .frame(width: (geo.size.width - 16) * 2 / 3)
+                        accountCard
+                            .frame(width: (geo.size.width - 16) * 1 / 3)
+                    }
                 }
+                .frame(height: 168)
 
                 Text("快速访问")
                     .font(.system(size: 11))
