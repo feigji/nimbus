@@ -32,8 +32,8 @@ struct DashboardView: View {
 
                 HStack(spacing: 16) {
                     quickCard(page: .files, icon: "folder.fill", title: "文件", desc: "浏览和管理网盘文件")
+                    quickCard(page: .tasks, icon: "arrow.up.arrow.down", title: "传输", desc: "下载与上传任务")
                     quickCard(page: .transfer, icon: "tray.and.arrow.down.fill", title: "转存", desc: "把分享链接存进网盘")
-                    quickCard(page: .settings, icon: "gearshape.fill", title: "设置", desc: "界面风格与缓存")
                 }
 
                 Text("最近动态")
@@ -75,6 +75,21 @@ struct DashboardView: View {
                 .cardStyle(state.pal, padding: 16)
             }
             .padding(EdgeInsets(top: 22, leading: 24, bottom: 24, trailing: 24))
+        }
+        // 仪表盘动态刷新：每 30 秒轮换刷 quota / 账号；切走页面即停。
+        // 文件操作成功后不等定时器，由 AppState 在列表回来后立即刷（见 applyList）。
+        .task {
+            var tick = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                guard state.screen == .main, state.busy == nil else { continue }
+                tick += 1
+                if tick % 2 == 1 {
+                    state.send(.quotaBd, "正在刷新容量")
+                } else {
+                    state.send(.whoami, "正在刷新账号")
+                }
+            }
         }
     }
 
