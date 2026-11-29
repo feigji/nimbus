@@ -301,10 +301,19 @@ final class XpanClient {
         return "\(XPAN_BASE)\(path)?\(q)"
     }
 
+    /// xpan 接口用 errno，PCS 接口（superfile2 / create 的 31363 等）
+    /// 用 error_code——两者都认，任一非 0 即抛错。只认 errno 会漏掉
+    /// PCS 侧的 error_code 错误（bypy 的 _get_json_errorcode 只读
+    /// error_code；OpenList 的 uploadSlice 两者都查）。
     private func check(_ v: Any) throws -> Any {
-        if let errno = jnum(jval(v, "errno"))?.int64Value, errno != 0 {
-            let msg = (jval(v, "errmsg") as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "接口返回错误"
-            throw Fail("\(msg)（errno \(errno)）")
+        var code: Int64 = 0
+        if let e = jnum(jval(v, "errno"))?.int64Value { code = e }
+        if code == 0, let ec = jnum(jval(v, "error_code"))?.int64Value { code = ec }
+        if code != 0 {
+            let msg = (jval(v, "errmsg") as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? (jval(v, "error_msg") as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? "接口返回错误"
+            throw Fail("\(msg)（errno \(code)）")
         }
         return v
     }
@@ -460,7 +469,14 @@ final class XpanClient {
         var remaining: [Int] = []
         if let arr = jarr(jval(v, "block_list")) {
             for it in arr {
-                if let n = jnum(it) { remaining.append(n.intValue) }
+                // 只认 JSON 数字：服务端返回的是分片序号（OpenList/rclone：
+                // precreate 的 block_list 是 []int，调用方按序号算偏移）。
+                // 不要用 jnum——它会把非数字字符串映成 0；若服务端某天
+                // 返回 MD5 字符串，全部会坍缩成 {0}，调用方会误以为除
+                // 0 号外的分片都已传完、只传 1 片就去合并，正是 31363
+                // block miss 的成因。非数字元素直接丢弃，丢完后列表为空
+                // 时调用方按“未知”处理（本地断点或全量上传），绝不少传。
+                if let n = it as? NSNumber { remaining.append(n.intValue) }
             }
         }
         return PrecreateResult(uploadId: uploadId, returnType: returnType, blockList: remaining)
@@ -530,10 +546,15 @@ final class XpanClient {
     /// - 超时自适应（见 uploadTimeout）：每请求 timeoutInterval 按分片大小
     ///   算出（60~600 秒），uploadSession 的 timeoutIntervalForResource
     ///   也是 600 秒；超时抛 URLError，由调用方按分片重试。
-    /// - 成功判定：HTTP 2xx 且返回 JSON 里 errno 缺失或为 0；非 2xx 或
-    ///   errno!=0 抛 Fail。成功体通常还带 md5/path，本接口不校验 md5。
+    /// - 成功判定：HTTP 2xx 且返回 JSON 里 errno 与 error_code 都缺失或为 0。
+    ///   PCS 接口用 error_code（bypy 的 _get_json_errorcode 只读 error_code，
+    ///   OpenList 的 uploadSlice 两者都查）；只查 errno 会把带 error_code 的
+    ///   200 响应误判为成功，分片实际没存下、进度却到 100%，合并时报 31363。
+    ///   另校验返回的 md5（bypy _upload_slice_act 逐片比对服务端返回的 md5
+    ///   与本地分片 MD5，不一致即重传该片）：md5 字段存在且非空时必须与本地
+    ///   分片 MD5 一致，否则按分片失败处理（调用方重试该片）；字段缺失时不卡。
     /// - 失败文案带全上下文：分片号、HTTP 状态（拿不到响应时写“无响应/超时”）、
-    ///   errno（有的话）、分片大小、所用超时秒数；已传进度由调用方
+    ///   errno/error_code（有的话）、分片大小、所用超时秒数；已传进度由调用方
     ///   UploadEngine 的进度事件写，这里不重复。
     /// - URL 里含 access_token：绝不打印、绝不写日志（本函数无任何日志）。
     func superfile2(path: String, uploadId: String, partseq: Int, data: Data) async throws {
@@ -606,11 +627,29 @@ final class XpanClient {
                 : "服务端返回 HTTP \(http.statusCode)：\(String(body.prefix(200)))"
             throw fail("HTTP \(http.statusCode)", detail)
         }
-        if let parsed = try? JSONSerialization.jsonObject(with: respData),
-           let errno = jnum(jval(parsed, "errno"))?.int64Value, errno != 0 {
-            let msg = (jval(parsed, "errmsg") as? String).flatMap { $0.isEmpty ? nil : $0 }
-                ?? "分片上传失败"
-            throw fail("HTTP \(http.statusCode)", "\(msg)（errno \(errno)）")
+        if let parsed = try? JSONSerialization.jsonObject(with: respData) {
+            // PCS 接口用 error_code，也可能用 errno：两者都查（见本函数
+            // 文档注释）。任一非 0 即失败，绝不能记为已完成。
+            var code: Int64 = 0
+            if let e = jnum(jval(parsed, "errno"))?.int64Value { code = e }
+            if code == 0, let ec = jnum(jval(parsed, "error_code"))?.int64Value { code = ec }
+            if code != 0 {
+                let msg = (jval(parsed, "error_msg") as? String).flatMap { $0.isEmpty ? nil : $0 }
+                    ?? (jval(parsed, "errmsg") as? String).flatMap { $0.isEmpty ? nil : $0 }
+                    ?? "分片上传失败"
+                throw fail("HTTP \(http.statusCode)", "\(msg)（errno \(code)）")
+            }
+            // 服务端返回的分片 MD5：存在且非空时必须与本地分片一致，
+            // 否则该片实际没存下——按分片失败处理，调用方重试该片，
+            // 不能记为已完成（否则进度到 100% 后合并报 31363）。
+            if let serverMD5 = jval(parsed, "md5") as? String, !serverMD5.isEmpty {
+                let localMD5 = Insecure.MD5.hash(data: data)
+                    .map { String(format: "%02x", $0) }.joined()
+                if serverMD5.lowercased() != localMD5 {
+                    throw fail("HTTP \(http.statusCode)",
+                               "分片 \(partseq) MD5 不一致（本地 \(localMD5)，服务端 \(serverMD5)），疑似分片未存下，将重试该分片")
+                }
+            }
         }
     }
 

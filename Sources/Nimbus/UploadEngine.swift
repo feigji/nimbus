@@ -40,17 +40,24 @@ import Combine
 //     这条兜底链路是否通；若 move 也无权，任务会以“上传成功但归位
 //     失败”结束，文件留在 /apps/bdpan/ 里。
 //   - precreate 返回的 block_list 语义：本文件按“仍需上传的分片序号”
-//     理解（非空时优先用它算剩余分片）；若真机上它另有含义（如全部
-//     分片），断点恢复会多传/少传，需以真机为准调整 attemptUpload。
-//     block_list 为空时兜底用本地状态文件恢复（按本地路径+大小+分片
-//     大小+路由匹配，不再只认 uploadId，见 attemptUpload）。
-//   - superfile2 的自适应超时（分片字节/128KB/s，60~600 秒）在 URLSession
-//     上是否对上传体生效、filename=partseq 是否被服务端接受、成功体
-//     是否带 errno 字段，均以真机为准。
-//   - 跨 uploadId 的分片复用是否被服务端接受未经真机验证：若 precreate
-//     在重试时给了新 uploadId 且 block_list 为空，本地状态仍会跳过已传
-//     分片；若随后合并失败，会清掉本地已完成分片记录，下次重试重新上传
-//     （见 attemptUpload 的 resumedAcrossUploadId 处理），不会死循环。
+//     理解（非空时优先用它算剩余分片；OpenList/rclone 都是按 []int 序号
+//     用，见 XpanClient.precreate 的解析注释）。XpanClient.precreate
+//     只认 JSON 数字：jnum 会把非数字字符串映成 0，若服务端返回 MD5
+//     字符串会坍缩成 {0}、误跳过其他分片，正是 31363 的成因之一，
+//     故非数字元素直接丢弃、丢完按“未知”处理（全量上传），绝不少传。
+//   - superfile2 的成功判定：PCS 接口用 error_code，不只 errno（bypy
+//     只读 error_code，OpenList 两者都查）；且校验返回的 md5（bypy
+//     _upload_slice_act 逐片比对），不一致即按分片失败重试，不记完成。
+//     两处都只查 errno / 不校验 md5 时，坏片会被记为已完成，进度到
+//     100% 后合并报 31363。见 XpanClient.superfile2。
+//   - 跨 uploadId 的分片复用是否被服务端接受未经真机验证：若合并因此
+//     失败，会走 31363 恢复轮（重新 precreate + 只补传缺失分片），
+//     第二轮仍失败才清断点，不死循环（见 attemptUpload 的 recoveryUsed）。
+//   - 31363（block miss，HTTP 403）的恢复：见 isBlockMissError 与
+//     attemptUpload——阶段续传里只重试合并再报 31363 时落到正常路径，
+//     正常路径里第一轮 create 报 31363 时同一次 attempt 内自动恢复一轮
+//     （新 uploadId + 服务端剩余列表只补传缺失分片），第二轮再报才失败
+//     并清掉本地断点；31363 不是无权错误，不触发 staging 回退。
 //
 // 阶段与重试（100% 后失败 / 重试从头开始的修复）：
 // - 失败信息带阶段名：预创建失败 / 分片 N 上传失败 / 合并失败 /
@@ -60,6 +67,11 @@ import Combine
 //   分片全传完时直接用旧 uploadId 重试合并，合并已成功时直接重试归位/
 //   校验；只有分片阶段失败才重传未完成的分片。旧 uploadId 失效导致
 //   合并失败时清掉阶段标记，下次重试走正常 precreate 路径。
+// - 31363（block miss）例外：阶段续传里只重试合并再报 31363 时，不抛错，
+//   直接落到正常路径；正常路径里第一轮 create 报 31363 时，同一次
+//   attempt 内自动恢复一轮（重新 precreate + 只补传缺失分片 + 再合并），
+//   第二轮再报才失败并清掉本地断点（下次重试从头传）。31363 不是无权
+//   错误，不触发 staging 回退。
 //
 // 其他约定（与任务书一致）：
 // - 分块：默认 4MB（可配，UserDefaults key 见 UploadEngine）；MD5 用
@@ -315,6 +327,17 @@ struct UploadRunner: @unchecked Sendable {
         return false
     }
 
+    /// 是否属于“合并分片缺失”（errno 31363，block miss，HTTP 403）：
+    /// 分片看着都传完了，合并（create）时服务端说有一个或多个分片没存下。
+    /// 不是无权错误——绝不能触发 staging 回退（isNoAccessError 不认它，
+    /// run() 里再显式排除一次）。
+    /// bypy 的处理（bypy.py `_upload_file_slices`）：31363 意味着已传分片
+    /// 已过期/失效，正确恢复是删断点、重新 precreate + 重传缺失分片再合并，
+    /// 而不是只重试合并（旧 uploadId 下的分片已不可信）。
+    static func isBlockMissError(_ error: Error) -> Bool {
+        errString(error).contains("31363")
+    }
+
     // MARK: 主流程：官方 API 全盘直传；无权时兜底回退 staging
 
     func run(snapshot: DownloadTask, stagingPath: String, destDir: String,
@@ -363,9 +386,10 @@ struct UploadRunner: @unchecked Sendable {
             } catch {
                 // 直接上传无权（预创建/分片/合并任一阶段文案含 31064 等
                 // 信号）→ 回退 staging，任务不标失败。
-                // 已传的分片不能复用（uploadid 变了），从头传 staging；
-                // 回退事实记在状态文件 route 字段里（UI 上不显示失败）。
-                if route == UploadStateFile.routeDirect, Self.isNoAccessError(error) {
+                // 31363（block miss）不是无权，绝不回退：分片缺失是
+                // 合并阶段的问题，回退 staging 也救不了，还会白白重传。
+                if route == UploadStateFile.routeDirect, Self.isNoAccessError(error),
+                   !Self.isBlockMissError(error) {
                     // 直接上传无权，已回退到 /apps/bdpan 中转（UI 上不显示失败）。
                     route = UploadStateFile.routeStaging
                     // 注意：save 的第二个参数是状态文件路径，不是源文件路径；
@@ -468,8 +492,12 @@ struct UploadRunner: @unchecked Sendable {
     /// 阶段续传（见文件头）：分片全传完时跳过 precreate/分片，用旧 uploadId
     /// 只重试合并；合并已成功时连合并都跳过，直接返回由 run() 做归位/校验。
     /// 只有分片阶段失败才重传未完成的分片。
+    /// 例外：阶段续传里合并报 31363（block miss）时不抛错，落到正常路径
+    /// 做一次完整恢复（重新 precreate + 只补传缺失分片 + 再合并）；
+    /// 正常路径里 create 报 31363 时同一次 attempt 内自动恢复一轮，
+    /// 第二轮再报才失败并清掉本地断点（见函数内 recoveryUsed）。
     /// - Throws: precreate / 分片 / createFile 的错误；direct 路由的无权
-    ///   错误由调用方 run() 识别后回退 staging。
+    ///   错误由调用方 run() 识别后回退 staging；31363 不回退 staging。
     private func attemptUpload(route: String, snapshot: DownloadTask, stagingPath: String,
                                destDir: String, localURL: URL, chunkSize: Int,
                                parallelism: Int, blockList: [String],
@@ -485,8 +513,12 @@ struct UploadRunner: @unchecked Sendable {
         // -- 阶段续传：分片已全部传完，直接重试失败的那个阶段，不重传分片 --
         // 前置条件：有旧 uploadId、已完成分片覆盖全部 range、非 0 字节文件。
         // created 已是 true 时连合并都跳过，直接返回，run() 做归位/校验；
-        // 否则用旧 uploadId 只重试合并。合并失败说明旧 uploadId 可能已失效，
-        // 清掉阶段标记后抛“合并失败”，下次重试走下面的正常路径（precreate）。
+        // 否则用旧 uploadId 只重试合并。合并失败分两种：
+        //  - 31363（block miss）：只重试合并没有意义——服务端说分片没存下，
+        //    旧 uploadId 下的分片已不可信。清掉阶段标记后不抛错，直接落到
+        //    下面的正常路径走一次完整恢复（重新 precreate + 只补传缺失分片
+        //    + 再合并），而不是失败、等用户再点一次重试。
+        //  - 其他合并错误：保持原行为，清标记后抛出。
         // 注意：这里故意不调 precreate——调了就可能拿到新 uploadId，反而
         // 丢掉旧 uploadId 下已传完的分片；秒传（returnType==2）在这条路上
         // 不需要判断：文件若已在目标路径，后面的校验会通过。
@@ -499,23 +531,37 @@ struct UploadRunner: @unchecked Sendable {
             if saved.created {
                 return
             }
+            var phaseResumeDone = false
             do {
                 try await createFile(remotePath, total, blockList, 1)
+                var done = saved
+                done.created = true
+                savePhaseState(done, for: localURL)
+                phaseResumeDone = true
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
                 clearPhaseMarkers(for: localURL, state: saved)
-                throw Fail("合并失败：\(errString(error))")
+                if !Self.isBlockMissError(error) {
+                    throw Fail("合并失败：\(errString(error))")
+                }
+                // 31363：不抛错，落到正常路径做完整恢复。
             }
-            var done = saved
-            done.created = true
-            savePhaseState(done, for: localURL)
-            return
+            if phaseResumeDone {
+                return
+            }
         }
 
-        // -- 正常路径：precreate → 分片上传 → 合并 --
+        // -- 正常路径：precreate → 分片上传 → 合并；31363 自动恢复一轮 --
         // precreate 失败带阶段名；direct 路由的无权错误由 run() 识别后回退 staging。
         // （CancellationError 不包阶段名，原样抛出，run() 才能判为取消。）
+        // 31363 恢复（bypy 的处理：已传分片过期/失效，删断点、重新 precreate
+        // + 重传缺失分片再合并）：第一轮 create 报 31363 时不在同一次
+        // attempt 内直接失败，而是再跑一轮（新 uploadId + 服务端剩余列表
+        // 只补传缺失分片）；第二轮再报 31363 才失败并清掉本地断点，
+        // 下次重试从头传。recoveryUsed 保证最多恢复一轮，不死循环。
+        var recoveryUsed = false
+        while true {
         let pre: PrecreateResult
         do {
             pre = try await precreate(remotePath, total, blockList, 1)
@@ -541,18 +587,18 @@ struct UploadRunner: @unchecked Sendable {
         // 断点恢复：服务端剩余列表优先；为空时兜底用本地状态文件（按路径+
         // 大小+分片大小+路由，不认 uploadId——重试时 precreate 可能给新
         // uploadId，只认 uploadId 会导致全量重传，这是之前“重试从头开始”
-        // 的根因）。跨 uploadId 复用是否被服务端接受未经真机验证（见文件
-        // 头）：若随后合并失败且本轮未实际上传任何分片，会清掉本地已完成
-        // 分片，下次重试重新上传，不死循环。
+        // 的根因）。每轮重读本地状态：恢复轮里旧断点可能已被清掉，用
+        // attempt 入口处那份旧 saved 会误跳过服务端并没有的分片。
+        // 跨 uploadId 复用是否被服务端接受未经真机验证（见文件头）：
+        // 若合并因此失败，会走下面的 31363 恢复轮重传，不死循环。
+        let savedNow = savedState(for: localURL, stagingPath: stagingPath, destDir: destDir,
+                                  total: total, chunkSize: chunkSize, route: route)
         var completed = Set<Int>()
-        var resumedAcrossUploadId = false
         if !pre.blockList.isEmpty {
             let remaining = Set(pre.blockList).filter { $0 >= 0 && $0 < ranges.count }
             completed = Set(0..<ranges.count).subtracting(remaining)
-        } else if let saved {
-            completed = Set(saved.completedChunks).filter { $0 >= 0 && $0 < ranges.count }
-            resumedAcrossUploadId = saved.uploadId != nil && saved.uploadId != uploadId
-                && !completed.isEmpty
+        } else if let savedNow {
+            completed = Set(savedNow.completedChunks).filter { $0 >= 0 && $0 < ranges.count }
         }
 
         let queue = UploadChunkQueue(
@@ -601,11 +647,26 @@ struct UploadRunner: @unchecked Sendable {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            if resumedAcrossUploadId && remainingCount == 0, let saved {
-                // 本轮没实际传片、合并失败：很可能服务端不接受跨 uploadId
-                // 的分片复用，清掉本地已完成分片，下次重试重新上传。
-                clearCompletedChunks(for: localURL, state: saved)
-                throw Fail("合并失败：\(errString(error))（已清除本地断点，下次重试将重新上传分片）")
+            if Self.isBlockMissError(error), !recoveryUsed {
+                // 第一轮 31363：旧 uploadId 下的分片已不可信。清掉本地断点，
+                // 再跑一轮：重新 precreate 拿新 uploadId，按服务端剩余列表
+                // 只补传缺失分片，再合并。recoveryUsed 保证只恢复一轮。
+                recoveryUsed = true
+                if let s = savedState(for: localURL, stagingPath: stagingPath, destDir: destDir,
+                                      total: total, chunkSize: chunkSize, route: route) {
+                    clearCompletedChunks(for: localURL, state: s)
+                }
+                continue
+            }
+            if Self.isBlockMissError(error) {
+                // 第二轮仍 31363：按 bypy 的做法清掉本地断点，下次重试从头传；
+                // 失败信息带诊断数据（不含 token），让用户下次报错时能直接
+                // 定位是哪一步对不上。
+                if let s = savedState(for: localURL, stagingPath: stagingPath, destDir: destDir,
+                                      total: total, chunkSize: chunkSize, route: route) {
+                    clearCompletedChunks(for: localURL, state: s)
+                }
+                throw Fail("合并失败：服务端说有分片缺失（errno 31363，block miss），已清除本地断点，下次重试将重新上传分片。诊断：目标路径 \(remotePath)，uploadId \(String(uploadId.prefix(8)))…，分片共 \(ranges.count) 个，create 的 block_list \(blockList.count) 个，precreate 返回仍需上传 \(pre.blockList.count) 个")
             }
             throw Fail("合并失败：\(errString(error))")
         }
@@ -617,6 +678,8 @@ struct UploadRunner: @unchecked Sendable {
                 uploadId: uploadId, completedChunks: Array(0..<ranges.count),
                 route: route, allChunksUploaded: true, created: true), for: localURL)
         }
+        return
+        } // while true：31363 恢复轮
     }
 
     /// 单个 worker：空闲即从队列领下一片，3 次重试，失败原因要具体
