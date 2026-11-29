@@ -24,7 +24,7 @@ struct ShareItem: Identifiable {
 }
 
 enum Page: Equatable {
-    case dash, files, transfer, recycle, settings, perf, about
+    case dash, files, tasks, transfer, recycle, settings, perf, about
 }
 
 enum Screen: Equatable {
@@ -52,15 +52,23 @@ struct ShareModalState {
 
 struct PickerState {
     var open = false
-    var forMove = true // true=移动文件，false=转存目的地
+    var forMove = true // true=移动文件，false=转存目的地；forCopy 时为复制
+    var forCopy = false
     var cur = "/"
     var dirs: [FileEntry] = []
     var loaded = false
     var msg = ""
+    /// 选位置弹窗切目录方向：+1 进下一层（从右滑入），-1 回上一级（从左滑入）
+    var navDirection = 1
 }
 
 struct ContentModalState {
     var open = false
     var title = ""
     var text: String? = nil
+}
+
+/// 详情弹窗（v7 detail-modal）：单选看单项详情，多选看汇总
+struct DetailModalState {
+    var open = false
 }
