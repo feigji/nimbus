@@ -6,7 +6,7 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
-            BackgroundView(pal: state.pal, dark: state.dark)
+            BackgroundView(pal: state.pal, dark: state.dark, glass: state.glassLevel)
 
             switch state.screen {
             case .checking:
@@ -48,15 +48,26 @@ struct MainView: View {
                 Group {
                     switch state.page {
                     case .dash: DashboardView()
+                        .transition(.opacity.combined(with: .offset(y: 10)))
                     case .files: FilesView()
+                        .transition(.opacity.combined(with: .offset(y: 10)))
+                    case .tasks: TasksView()
+                        .transition(.opacity.combined(with: .offset(y: 10)))
                     case .transfer: TransferView()
+                        .transition(.opacity.combined(with: .offset(y: 10)))
                     case .recycle: RecycleView()
+                        .transition(.opacity.combined(with: .offset(y: 10)))
                     case .settings: SettingsView()
+                        .transition(.opacity.combined(with: .offset(y: 10)))
                     case .perf: PerfView()
+                        .transition(.opacity.combined(with: .offset(y: 10)))
                     case .about: AboutView()
+                        .transition(.opacity.combined(with: .offset(y: 10)))
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // 切页动画 pageIn：.24s，opacity 0→1 + translateY 10px→0
+                .animation(.easeOut(duration: 0.24), value: state.page)
             }
         }
     }
@@ -95,6 +106,7 @@ struct SidebarView: View {
             navGroup("概览", items: [(.dash, "仪表盘", "square.grid.2x2.fill")])
             navGroup("功能", items: [
                 (.files, "文件", "folder.fill"),
+                (.tasks, "传输", "arrow.up.arrow.down"),
                 (.transfer, "转存", "tray.and.arrow.down.fill"),
                 (.recycle, "回收站", "trash"),
             ])
@@ -195,12 +207,80 @@ struct TopBarView: View {
         }
         switch state.page {
         case .dash: return "仪表盘"
+        case .tasks: return "传输"
         case .transfer: return "转存"
         case .recycle: return "回收站"
         case .settings: return "设置"
         case .perf: return "性能"
         case .about: return "关于"
         case .files: return "文件"
+        }
+    }
+
+    /// 面包屑段：(显示名, 路径)。点 Nimbus 回仪表盘；文件页每级可点回。
+    private var crumbSegments: [(label: String, path: String)] {
+        guard state.page == .files, !state.fSearching else { return [] }
+        if state.fCur == "/" { return [("全部文件", "/")] }
+        var segs: [(String, String)] = []
+        var acc = ""
+        if state.tokenMode() {
+            segs.append(("全部文件", "/"))
+            for part in state.fCur.split(separator: "/") {
+                acc += "/\(part)"
+                segs.append((String(part), acc))
+            }
+        } else {
+            segs.append(("我的应用数据 / bdpan", BDPAN_ZONE))
+            let rest = state.fCur.dropPrefix(BDPAN_ZONE) ?? ""
+            acc = BDPAN_ZONE
+            for part in rest.split(separator: "/") {
+                acc += "/\(part)"
+                segs.append((String(part), acc))
+            }
+        }
+        return segs
+    }
+
+    @ViewBuilder
+    private var crumbView: some View {
+        HStack(spacing: 8) {
+            Button { state.gotoPage(.dash) } label: {
+                Text("Nimbus")
+                    .font(.system(size: 14))
+                    .foregroundColor(state.pal.muted)
+            }
+            .buttonStyle(.plain)
+            Text("›")
+                .font(.system(size: 14))
+                .foregroundColor(state.pal.faint)
+            if state.page == .files && !state.fSearching {
+                ForEach(Array(crumbSegments.enumerated()), id: \.offset) { idx, seg in
+                    let last = idx == crumbSegments.count - 1
+                    if idx > 0 {
+                        Text("›")
+                            .font(.system(size: 14))
+                            .foregroundColor(state.pal.faint)
+                    }
+                    if last {
+                        Text(seg.label)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(state.pal.text)
+                            .lineLimit(1)
+                    } else {
+                        Button { state.navigateTo(seg.path) } label: {
+                            Text(seg.label)
+                                .font(.system(size: 14))
+                                .foregroundColor(state.pal.muted)
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            } else {
+                Text(crumbLabel)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(state.pal.text)
+            }
         }
     }
 
@@ -211,23 +291,7 @@ struct TopBarView: View {
                 arrowButton("chevron.right", enabled: canFwd) { state.navFwd() }
                 arrowButton("chevron.up", enabled: canUp) { state.navUp() }
             }
-            HStack(spacing: 8) {
-                Text("Nimbus")
-                    .font(.system(size: 14))
-                    .foregroundColor(state.pal.muted)
-                Text("›")
-                    .font(.system(size: 14))
-                    .foregroundColor(state.pal.faint)
-                Text(crumbLabel)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(state.pal.text)
-                if state.page == .files && !state.fSearching
-                    && state.fCur != "/" && state.fCur != BDPAN_ZONE {
-                    Text(state.fCur)
-                        .font(.system(size: 12))
-                        .foregroundColor(state.pal.faint)
-                }
-            }
+            crumbView
             Spacer()
             if let label = state.busy {
                 HStack(spacing: 8) {
