@@ -382,6 +382,9 @@ final class Engine {
     }
 }
 
+/// 允许 String 直接作 Result 的 Failure 类型（错误信息以字符串传递，对应 Rust 版 Result<_, String>）
+extension String: @retroactive Error {}
+
 extension String {
     /// 若以 prefix 开头则返回去掉 prefix 的余下部分，否则 nil（对应 Rust strip_prefix）
     func dropPrefix(_ prefix: String) -> String? {

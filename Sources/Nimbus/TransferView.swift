@@ -165,7 +165,7 @@ struct TransferView: View {
                 }
 
                 HStack(spacing: 12) {
-                    PrimaryButton(title: "转存选中（\(state.tSelected.count））",
+                    PrimaryButton(title: "转存选中（\(state.tSelected.count)）",
                                   enabled: canBrowse && !state.tSelected.isEmpty) {
                         let fsids = Array(state.tSelected)
                         let names = state.tItems
