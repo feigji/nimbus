@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 struct RootView: View {
     @EnvironmentObject var state: AppState
@@ -31,6 +32,9 @@ struct RootView: View {
 
             ModalsOverlay()
         }
+        // 红绿灯挂在最外层 overlay（所有页面都有，登录页也不例外）：
+        // 见下面 TrafficLightsOverlay。
+        .overlay(alignment: .topLeading) { TrafficLightsOverlay() }
         // 红绿灯修复（任务 7）：WindowAccessor 挂在 RootView 最外层，不随
         // 登录/主界面切换而卸载；它的 NSView 一进窗口就配好真窗口，
         // 配置逻辑见 NimbusApp.swift 的 configureNimbusWindow。
@@ -55,6 +59,69 @@ struct RootView: View {
         .onAppear { state.systemDark = (colorScheme == .dark) }
         .onChange(of: colorScheme) { newValue in
             state.systemDark = (newValue == .dark)
+        }
+    }
+}
+
+/// 红绿灯（2026-11-30 v0.4.15）：改用 SwiftUI 自己画。
+/// 之前走 AppKit 子视图（standardWindowButton + 自绘圆装进容器挂在
+/// contentView 上）先后出了两个问题：v0.4.12 位置算错跑左下角，
+/// v0.4.14 干脆不显示（系统按钮在无标题栏窗口里可能被隐藏或根本不创建，
+/// 子视图层级也可能被 SwiftUI 内容盖住）。overlay 挂在 RootView 最外层，
+/// 一定在内容上面，不依赖系统按钮、不依赖坐标原点。
+/// 三个 12pt 圆（红/黄/绿），悬停显示 ×/−/+；点按关/最小化/缩放。
+/// 圆之间 8pt 间距，整体 offset 到左上 (12, 8)；overlay 本身只占
+/// 52×12 的框，框外点按会落到下面的拖拽手柄上。
+struct TrafficLightsOverlay: View {
+    @State private var hovered: Int? = nil
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(0..<3) { kind in
+                ZStack {
+                    Circle().fill(TrafficLightAction.color(kind))
+                    Circle()
+                        .fill(LinearGradient(
+                            colors: [.white.opacity(0.22), .clear],
+                            startPoint: .top, endPoint: .center))
+                    if hovered == kind {
+                        Text(TrafficLightAction.glyph(kind))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.black.opacity(0.55))
+                    }
+                }
+                .frame(width: 12, height: 12)
+                .onHover { hovered = $0 ? kind : nil }
+                .onTapGesture { TrafficLightAction.perform(kind) }
+            }
+        }
+        .offset(x: 12, y: 8)
+    }
+}
+
+enum TrafficLightAction {
+    static func color(_ kind: Int) -> Color {
+        switch kind {
+        case 0: return Color(red: 1.0, green: 0.373, blue: 0.341)
+        case 1: return Color(red: 0.996, green: 0.737, blue: 0.180)
+        default: return Color(red: 0.157, green: 0.784, blue: 0.251)
+        }
+    }
+
+    static func glyph(_ kind: Int) -> String {
+        switch kind {
+        case 0: return "×"
+        case 1: return "−"
+        default: return "+"
+        }
+    }
+
+    static func perform(_ kind: Int) {
+        guard let window = NSApp.shared.keyWindow ?? NSApp.shared.mainWindow else { return }
+        switch kind {
+        case 0: window.close()
+        case 1: window.miniaturize(nil)
+        default: window.zoom(nil)
         }
     }
 }

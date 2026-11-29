@@ -21,9 +21,8 @@ struct NimbusApp: App {
         // 了内容顶部的圆角，clipShape/layer 设 28pt 也裁不到它。
         // 所以窗口直接去掉标题栏（.hiddenTitleBar 只是声明，真正去
         // 标题栏在 configureNimbusWindow 里删 .titled），形状完全由
-        // 内容决定；红绿灯由 configure 里自己摆
-        // （standardWindowButton，拿不到时自绘圆兜底），拖动走顶栏
-        // DragHandleView。最小尺寸与可缩放行为不变
+        // 内容决定；红绿灯由 RootView 的 TrafficLightsOverlay 用 SwiftUI
+        // 自己画，拖动走顶栏 DragHandleView。最小尺寸与可缩放行为不变
         // （.contentMinSize + minSize 980×640）。
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
@@ -116,9 +115,9 @@ private func enableNimbusKeyWindow() {
 /// 那条浅紫色带就是系统标题栏，不透明，盖住了内容顶部的圆角，
 /// clipShape/layer 设 28pt 也裁不到它；没有标题栏就没有那条带，窗口
 /// 形状完全由内容（RootView clipShape 28 + 下面 contentView layer 28）
-/// 决定。保留 .closable/.miniaturizable/.resizable：红绿灯按钮靠它们
-/// 存在（standardWindowButton 才拿得到），窗口可缩放、可成为 key 窗口
-/// （键盘输入靠它）。isMovableByWindowBackground = false 是旧修法：
+/// 决定。保留 .closable/.miniaturizable/.resizable：窗口可缩放、可成为
+/// key 窗口（键盘输入靠它；红绿灯现在由 SwiftUI 的 TrafficLightsOverlay
+/// 自己画，不再依赖系统按钮）。isMovableByWindowBackground = false 是旧修法：
 /// 三指滑动曾被当成拖窗口，拖动只留给顶栏 DragHandleView。
 /// 全部是 macOS 13 可用 API。
 @discardableResult
@@ -161,112 +160,8 @@ func configureNimbusWindow(_ window: NSWindow) -> Bool {
             contentView.layer?.masksToBounds = true; changed = true
         }
     }
-    ensureTrafficLights(window)
     return changed
 }
-
-/// 无边框窗口的红绿灯（2026-11-30）：没有系统标题栏，红绿灯得自己摆。
-/// 先取系统标准按钮（styleMask 保留了 .closable/.miniaturizable/
-/// .resizable，standardWindowButton 能拿到真按钮，外观与悬停字形都与
-/// 系统一致）；拿不到的那个用自绘圆兜底（颜色与字形同系统）。
-/// 三个钮装进 76×28 的容器贴在内容左上角，随窗口缩放跟住左上；
-/// 容器本身点透（hitTest 只认三个圆），不挡顶栏拖拽与侧边栏点击。
-private func ensureTrafficLights(_ window: NSWindow) {
-    guard let contentView = window.contentView else { return }
-    let holder: TrafficLightsView
-    if let existing = contentView.subviews.first(where: { $0 is TrafficLightsView }) as? TrafficLightsView {
-        holder = existing
-    } else {
-        holder = TrafficLightsView(frame: .zero)
-        // 位置改用锚点钉在左上（2026-11-30 修复红绿灯跑左下角）：
-        // 之前用 y = bounds.height - 28 算位置，是按左下角原点算的，
-        // 但窗口的 contentView 是 NSHostingView（翻转坐标，左上角原点），
-        // 28pt 顶栏就落到了窗口底部。topAnchor/leadingAnchor 是语义锚点，
-        // 不管翻不翻转都钉在左上角，不再手算 y。
-        holder.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(holder)
-        NSLayoutConstraint.activate([
-            holder.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            holder.topAnchor.constraint(equalTo: contentView.topAnchor),
-            holder.widthAnchor.constraint(equalToConstant: 76),
-            holder.heightAnchor.constraint(equalToConstant: 28),
-        ])
-    }
-    let specs: [(NSWindow.ButtonType, Int, CGFloat, NSColor, String, Selector)] = [
-        (.closeButton, 0, 12, NSColor(red: 1.0, green: 0.373, blue: 0.341, alpha: 1), "×", #selector(TrafficLightsView.closeClicked)),
-        (.miniaturizeButton, 1, 32, NSColor(red: 0.996, green: 0.737, blue: 0.180, alpha: 1), "−", #selector(TrafficLightsView.miniaturizeClicked)),
-        (.zoomButton, 2, 52, NSColor(red: 0.157, green: 0.784, blue: 0.251, alpha: 1), "+", #selector(TrafficLightsView.zoomClicked)),
-    ]
-    for (type, kind, x, color, glyph, action) in specs {
-        if let sys = window.standardWindowButton(type) {
-            if sys.superview !== holder {
-                sys.removeFromSuperview()
-                sys.frame = NSRect(x: x, y: 8, width: 12, height: 12)
-                sys.autoresizingMask = []
-                holder.addSubview(sys)
-            }
-        } else if !holder.subviews.contains(where: { ($0 as? TrafficLightButton)?.kind == kind }) {
-            let btn = TrafficLightButton(color: color, glyph: glyph, kind: kind)
-            btn.frame = NSRect(x: x, y: 8, width: 12, height: 12)
-            btn.target = holder
-            btn.action = action
-            holder.addSubview(btn)
-        }
-    }
-}
-
-/// 红绿灯容器：本身点透，只把落进三个圆里的点击交给圆。
-final class TrafficLightsView: NSView {
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        for sub in subviews where sub.frame.contains(point) {
-            return sub.hitTest(convert(point, to: sub))
-        }
-        return nil
-    }
-
-    @objc func closeClicked() { window?.close() }
-    @objc func miniaturizeClicked() { window?.miniaturize(nil) }
-    @objc func zoomClicked() { window?.zoom(nil) }
-}
-
-/// 自绘红绿灯圆（standardWindowButton 拿不到时才用）：12pt 圆，
-/// 悬停显示 ×/−/+ 字形（与系统一致）。
-final class TrafficLightButton: NSButton {
-    /// 0 = 关闭，1 = 最小化，2 = 缩放；ensureTrafficLights 靠它去重
-    /// （NSView.tag 在 Swift 里是只读的，不能用 tag 认钮）。
-    let kind: Int
-    private let glyph: String
-
-    init(color: NSColor, glyph: String, kind: Int) {
-        self.kind = kind
-        self.glyph = glyph
-        super.init(frame: NSRect(x: 0, y: 0, width: 12, height: 12))
-        isBordered = false
-        wantsLayer = true
-        layer?.cornerRadius = 6
-        layer?.backgroundColor = color.cgColor
-        setGlyph(false)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow], owner: self, userInfo: nil))
-    }
-
-    override func mouseEntered(with event: NSEvent) { setGlyph(true) }
-    override func mouseExited(with event: NSEvent) { setGlyph(false) }
-
-    private func setGlyph(_ show: Bool) {
-        attributedTitle = NSAttributedString(string: show ? glyph : "", attributes: [
-            .font: NSFont.systemFont(ofSize: 10, weight: .semibold),
-            .foregroundColor: NSColor.black.withAlphaComponent(0.55),
-        ])
-    }
-}
-
 /// 红绿灯修复（任务 7）：挂在视图层级里的窗口配置器（挂在 RootView 最外层）。
 /// 根因见下：AppDelegate 的 applicationDidFinishLaunching + DispatchQueue.main.async
 /// 遍历 NSApp.windows 不可靠——SwiftUI 的 WindowGroup 窗口是懒创建的，delegate
