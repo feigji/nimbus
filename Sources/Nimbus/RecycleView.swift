@@ -67,6 +67,14 @@ struct RecycleView: View {
                         .foregroundColor(state.pal.muted)
                         .padding(.bottom, 8)
                 }
+                if !state.rDiag.isEmpty {
+                    // 原样诊断（见 AppState.rDiag）：接口到底返回了什么、几点查的，
+                    // 直接摊在界面上——再有“没数据”先看这行，不用猜。
+                    Text(state.rDiag)
+                        .font(.system(size: 12))
+                        .foregroundColor(state.pal.faint)
+                        .padding(.bottom, 8)
+                }
                 if state.rLoaded && state.rItems.isEmpty && state.rMsg.isEmpty {
                     // 回收站空态：与文件页同一套居中样式（2026-11-29 用户反馈）。
                     VStack(spacing: 10) {

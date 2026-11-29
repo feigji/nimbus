@@ -479,48 +479,46 @@ struct FilesGridView: View {
     /// 当前悬停的卡片（FileEntry.id = path），nil = 无悬停。
     @State private var hoveredId: String? = nil
 
-    /// 设计稿 .fgrid 是 3 列、间距 16px（原来写了 4 列、12px 间距）。
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 16), count: 3)
+    /// 访达图标视图（2026-11-29 用户以访达截图为准）：自适应列、排紧凑，
+    /// 每格内容定宽 116，图标 64pt、名字在图标下方（只显示名字，不显示
+    /// 大小行）；选中/悬停的高亮只包住图标+名字那一小块，不铺满整列，
+    /// 不用深色底、不带阴影上浮。
+    private let columns = [GridItem(.adaptive(minimum: 112, maximum: 140), spacing: 12)]
 
     var body: some View {
         ScrollView {
-            LazyVGrid(columns: columns, spacing: 16) {
+            LazyVGrid(columns: columns, spacing: 20) {
                 ForEach(Array(state.filteredItems().enumerated()), id: \.element.id) { i, e in
                     let selected = state.fSelected.contains(e.path)
                     let hovered = hoveredId == e.id
-                    // 访达图标视图（2026-11-29）：去掉大卡片背景，图标直接落在
-                    // 页面背景上、名字在图标下方；选中只给淡底 + 1pt 淡蓝细边框
-                    //（沿用 Palette.selFill/selStroke），不整张深色卡；悬停只淡淡提亮。
-                    VStack(spacing: 6) {
-                        // 原生 Finder 图标自带类型外观：只留 44×44 透明占位框
-                        //（图标 24pt 居中），尺寸保持网格那档不变。
-                        FileGlyph(entry: e, size: 24)
-                            .frame(width: 44, height: 44)
-                        Text(e.name)
-                            .font(.system(size: 13))
-                            .foregroundColor(state.pal.text)
-                            .multilineTextAlignment(.center)
-                            .lineLimit(2)
-                            .padding(.horizontal, 4)
-                        Text(e.isDir ? "文件夹" : fmtSize(e.size))
-                            .font(.system(size: 11.5))
-                            .foregroundColor(state.pal.faint)
+                    VStack(spacing: 0) {
+                        VStack(spacing: 5) {
+                            // 原生 Finder 图标 64pt（访达截图里的图标就这么大）。
+                            FileGlyph(entry: e, size: 64)
+                                .frame(width: 72, height: 72)
+                            Text(e.name)
+                                .font(.system(size: 13))
+                                .foregroundColor(state.pal.text)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(2)
+                                .frame(width: 108)
+                        }
+                        .frame(width: 116)
+                        .padding(.vertical, 8)
+                        // 高亮只包内容格：选中淡蓝底+细边框，悬停只淡淡提亮
+                        //（hoverBg 是浅色，绝不用 cardHover 深色底）。
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(selected ? Palette.selFill
+                                  : (hovered ? state.pal.hoverBg : Color.clear)))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(selected ? Palette.selStroke : Color.clear,
+                                          lineWidth: 1))
+                        // 选中切换平滑过渡：填充/描边随 selected 渐变
+                        //（0.2s easeOut），不再“刷一下”瞬间跳变。
+                        .animation(.easeOut(duration: 0.2), value: selected)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(selected ? Palette.selFill
-                              : (hovered ? state.pal.cardHover : Color.clear)))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(selected ? Palette.selStroke : Color.clear,
-                                      lineWidth: 1))
-                    // 选中切换平滑过渡：填充/描边随 selected 渐变
-                    //（0.2s easeOut），不再“刷一下”瞬间跳变。selectItem
-                    // 本身只有一次 Set 赋值、无网络与整页刷新，卡顿感
-                    // 来自选中态没有动画，不是逻辑阻塞。
-                    .animation(.easeOut(duration: 0.2), value: selected)
                     .contentShape(Rectangle())
-                    .hoverLift(hovered)
                     .onHover { hoveredId = $0 ? e.id : nil }
                     .transition(.opacity.combined(with: .offset(y: 7)))
                     .animation(.easeOut(duration: 0.32).delay(Double(i) * 0.025),

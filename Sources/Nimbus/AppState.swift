@@ -30,6 +30,13 @@ func bootLog(_ msg: String) {
 
 @MainActor
 final class AppState: ObservableObject {
+    /// 诊断用的时分秒格式（回收站 rDiag 的“查询于 HH:mm:ss”）。
+    static let clock: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
+
     // 屏幕与引擎
     @Published var screen: Screen = .checking
     @Published var fatalMsg = ""
@@ -123,6 +130,10 @@ final class AppState: ObservableObject {
     @Published var rItems: [FileEntry] = []
     @Published var rLoaded = false
     @Published var rMsg = ""
+    /// 回收站最近一次查询的原样诊断（接口返回的键名与条数 + 查询时间，
+    /// 见 XpanClient.recycleList）：直接显示在回收站页上，省得再猜是
+    /// “没请求”“请求失败”还是“服务器真说 0 条”。
+    @Published var rDiag = ""
     @Published var rClearArmed = false
 
     // 设置
@@ -684,17 +695,19 @@ final class AppState: ObservableObject {
             }
         case .xRecycleList(let r):
             switch r {
-            case .success(let items):
-                rItems = items
+            case .success(let out):
+                rItems = out.items
                 // 根因之一（2026-11-29 回收站无数据）：旧版成功时不清 rMsg，
                 // 失败时不清 rItems——一次失败的文案/一次成功后的旧数据会
                 // 一直残留，页面无法反映最新一次请求的结果，“失败”和“空”
                 // 在界面上长一个样；成功必须清错、失败必须清旧数据。
                 rMsg = ""
+                rDiag = "\(out.diag) · 查询于 \(Self.clock.string(from: Date()))"
                 rLoaded = true
             case .failure(let e):
                 rItems = []
                 rMsg = "回收站加载失败：\(e)"
+                rDiag = "请求失败：\(e) · 查询于 \(Self.clock.string(from: Date()))"
                 rLoaded = true
             }
         case .tokenCheck(let r):
@@ -1125,6 +1138,7 @@ final class AppState: ObservableObject {
         guard hasToken else { return }
         rLoaded = false
         rMsg = ""
+        rDiag = ""
         sendForce(.xRecycleList, "正在加载回收站")
     }
 

@@ -116,9 +116,15 @@ enum JobResult {
     case xQuota(Result<(UInt64, UInt64), String>)
     /// 通用文件操作结果：tag ∈ rename/move/copy/mkdir/delete/upload/restore/recycle_delete/recycle_clear
     case fileOp(String, Result<String, String>)
-    case xRecycleList(Result<[FileEntry], String>)
+    case xRecycleList(Result<RecycleListOutcome, String>)
     case tokenCheck(Result<Any, String>) // SaveToken 的校验结果（uinfo）
     case tokenCleared
+}
+
+/// 回收站列表结果：解析出的条目 + 原样诊断（见 XpanClient.recycleList）。
+struct RecycleListOutcome: Sendable {
+    var items: [FileEntry]
+    var diag: String
 }
 
 // ---------------------------------------------------------------------------
@@ -573,7 +579,10 @@ final class Engine {
             args.append("--force")
             return .fileOp("delete", runJSON(scene: "删除文件", args: args).map { _ in "已删除" })
         case .xRecycleList:
-            return .xRecycleList(withXpan { try $0.recycleList() })
+            return .xRecycleList(withXpan { x in
+                let r = try x.recycleList()
+                return RecycleListOutcome(items: r.items, diag: r.diag)
+            })
         case .xRecycleRestore(let fsids):
             return .fileOp("restore", withXpan { try $0.recycleRestore(fsids) }.map { _ in "已恢复" })
         case .xRecycleDelete(let fsids):

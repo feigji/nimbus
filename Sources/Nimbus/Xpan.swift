@@ -811,7 +811,12 @@ final class XpanClient {
     //   彻底删除 POST method=delete，表单 fsidlist=[fsid,...]
     //   清空 = 先列表取全部 fsid，再 delete
 
-    func recycleList() throws -> [FileEntry] {
+    /// 返回（解析出的条目，诊断文案）：诊断只含接口返回的键名与条数，
+    /// 不含 token、不含文件名/路径——供回收站页直接展示，省得再猜是
+    /// “没请求”“请求失败”还是“服务器真说 0 条”（2026-11-29 用户反馈
+    /// 回收站多次修不好：请求/解析/触发链路已逐段查过无错，剩下的可能
+    /// 只能是服务端对这个 token 返回空，必须把原样返回摊在界面上）。
+    func recycleList() throws -> (items: [FileEntry], diag: String) {
         // 接口已核对（2026-11-29）：GET https://pan.baidu.com/rest/2.0/xpan/file
         // ?method=listrecycle&start=0&limit=1000，返回 {"errno":0,"list":[...]}，
         // 每项含 fs_id/path/server_filename/size/server_mtime/server_ctime/isdir
@@ -821,7 +826,15 @@ final class XpanClient {
         // errno 由 get→check 校验，非 0 即抛 Fail（含 errno），不会静默吞错。
         let v = try get("/file", [("method", "listrecycle"),
                                   ("start", "0"), ("limit", "1000")])
-        return XpanClient.parseItems(v)
+        let items = XpanClient.parseItems(v)
+        let keys = (jdict(v)?.keys.sorted() ?? []).joined(separator: ",")
+        let listCount = jarr(jval(v, "list"))?.count ?? -1
+        var diag = "接口返回 errno 0 · 返回键：\(keys.isEmpty ? "（无）" : keys) · list 含 \(listCount) 项"
+        if let first = jarr(jval(v, "list"))?.first {
+            let fkeys = (jdict(first)?.keys.sorted() ?? []).joined(separator: ",")
+            diag += " · 首项字段：\(fkeys)"
+        }
+        return (items, diag)
     }
 
     private static func fsidlist(_ fsids: [String]) -> String {
@@ -847,7 +860,7 @@ final class XpanClient {
     }
 
     func recycleClear() throws {
-        let items = try recycleList()
+        let items = try recycleList().items
         try recycleDelete(items.map { $0.fsid })
     }
 
