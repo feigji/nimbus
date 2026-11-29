@@ -308,6 +308,7 @@ struct SmallIconButton: View {
     var help: String = ""
     var enabled: Bool = true
     let action: () -> Void
+    @State private var hovered = false
 
     var body: some View {
         Button(action: action) {
@@ -316,12 +317,16 @@ struct SmallIconButton: View {
                 .foregroundColor(state.pal.text.opacity(0.9))
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 999, style: .continuous).fill(state.pal.segBg))
+                // 平时透明无背景，悬停才显示圆角底（与操作条按钮同一规则，
+                // 2026-11-29 用户要求），0.18s 淡入淡出。
+                .background(RoundedRectangle(cornerRadius: 999, style: .continuous).fill(hovered ? state.pal.segBg : .clear))
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.45)
         .help(help)
+        .onHover { hovered = $0 }
+        .animation(.easeOut(duration: 0.18), value: hovered)
     }
 }
 
