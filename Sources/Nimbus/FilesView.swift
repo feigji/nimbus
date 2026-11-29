@@ -240,6 +240,42 @@ struct GlassActionBar: View {
     /// 以当前列表里真实可见的选中为准（不用 fSelected.count，见 FilesView.pruneStaleSelection）。
     private var single: Bool { state.selectedEntries().count == 1 }
 
+    /// 透明主题用玻璃版（对比页定稿）：圆角 20（程序坞式圆角矩形，
+    /// 不是胶囊）；其余主题保持胶囊 999。
+    private var barRadius: CGFloat { state.theme == .transparent ? 20 : 999 }
+
+    /// 玻璃版描边：极淡玻璃边（亮边从 G 方案的 .65 收到 .28，
+    /// 泛白就是它叠出来的）；其余主题保持原配方。
+    private var borderColors: [Color] {
+        if state.theme == .transparent {
+            state.dark
+                ? [Color.white.opacity(0.20), Color.white.opacity(0.12),
+                   Color.white.opacity(0.07)]
+                : [Color.white.opacity(0.28), Color.white.opacity(0.16),
+                   Color.white.opacity(0.08)]
+        } else if state.dark {
+            [Color.white.opacity(0.42), Color.white.opacity(0.22),
+             Color.white.opacity(0.10)]
+        } else {
+            [Color.white.opacity(0.65), Color.white.opacity(0.35),
+             Color.white.opacity(0.20)]
+        }
+    }
+
+    /// 玻璃版阴影比原版轻一档。
+    private var shadowOpacity: Double {
+        if state.theme == .transparent { return state.dark ? 0.28 : 0.16 }
+        return state.dark ? 0.38 : 0.20
+    }
+    private var shadowRadius: CGFloat {
+        if state.theme == .transparent { return state.dark ? 18 : 16 }
+        return state.dark ? 21 : 24
+    }
+    private var shadowY: CGFloat {
+        if state.theme == .transparent { return state.dark ? 8 : 6 }
+        return state.dark ? 9 : 10
+    }
+
     var body: some View {
         // 设计稿 .glassbar 的 CSS 尺寸是底线（gap 2px、内边距 8/20/8/10、
         // 按钮 7/11、竖线高 20、关闭钮 28×28）；截图里条子显得太紧凑，
@@ -296,7 +332,14 @@ struct GlassActionBar: View {
         .padding(EdgeInsets(top: 12, leading: 24, bottom: 12, trailing: 14))
         .background(
             ZStack {
-                if state.dark {
+                if state.theme == .transparent {
+                    // 玻璃版（对比页定稿，2026-11-30）：像第二块玻璃盖在整窗
+                    // 这块大玻璃上——只留一成玻璃白 + 极淡玻璃边 + 轻阴影；
+                    // 深色系统下底更透、白字。浅色主题保持 G 方案（纯透明）
+                    // 不变，深色主题保持 .hudWindow 配方不变。
+                    Color.clear.background(.ultraThinMaterial)
+                    Color.white.opacity(state.dark ? 0.06 : 0.10)
+                } else if state.dark {
                     GlassBackground()
                     LinearGradient(
                         colors: [Color.white.opacity(0.13), Color.white.opacity(0.045),
@@ -312,22 +355,17 @@ struct GlassActionBar: View {
                         startPoint: .top, endPoint: .bottom)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 999, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: barRadius, style: .continuous))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 999, style: .continuous)
+            RoundedRectangle(cornerRadius: barRadius, style: .continuous)
                 .strokeBorder(
-                    LinearGradient(
-                        colors: state.dark
-                            ? [Color.white.opacity(0.42), Color.white.opacity(0.22),
-                               Color.white.opacity(0.10)]
-                            : [Color.white.opacity(0.65), Color.white.opacity(0.35),
-                               Color.white.opacity(0.20)],
+                    LinearGradient(colors: borderColors,
                         startPoint: .top, endPoint: .bottom),
                     lineWidth: 1)
         )
-        .shadow(color: .black.opacity(state.dark ? 0.38 : 0.20),
-                radius: state.dark ? 21 : 24, y: state.dark ? 9 : 10)
+        .shadow(color: .black.opacity(shadowOpacity),
+                radius: shadowRadius, y: shadowY)
     }
 
     /// 设计稿 .gb-div：1px 宽、24px 高的竖线（设计稿 20px，放大一档），
@@ -436,11 +474,11 @@ struct RowContextMenu: View {
         Button { selectThen { state.downloadSelected() } } label: {
             Label("下载", systemImage: "arrow.down")
         }
+        // 分享用系统图标：右键菜单是原生 macOS 菜单，只能显示真正的
+        // 图片，自己画的 ShareIconView（Path）转不成菜单图标，会空着；
+        // 操作条上的分享按钮仍用 ShareIconView（普通 SwiftUI 视图，能正常画）。
         Button { selectThen { openShare() } } label: {
-            HStack {
-                ShareIconView(size: 15)
-                Text("分享")
-            }
+            Label("分享", systemImage: "square.and.arrow.up")
         }
         Button { selectThen { state.openPickerForMove() } } label: {
             Label("移动", systemImage: "arrow.up.arrow.down")
