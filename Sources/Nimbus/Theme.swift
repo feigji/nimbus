@@ -115,6 +115,9 @@ struct VisualEffectView: NSViewRepresentable {
 struct BackgroundView: View {
     let pal: Palette
     let dark: Bool
+    /// 毛玻璃程度 0.3...1.0（设置页滑杆）：NSVisualEffectView 的 material 没有数值化模糊强度，
+    /// 这里用它缩放背景渐变与三团柔光的不透明度，值越大背景越实、毛玻璃感越弱。
+    var glass: Double = 0.65
 
     var body: some View {
         ZStack {
@@ -126,18 +129,18 @@ struct BackgroundView: View {
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
-            .opacity(dark ? 0.88 : 0.9)
+            .opacity((dark ? 0.88 : 0.9) * (0.55 + 0.45 * glass))
             GeometryReader { geo in
                 let w = geo.size.width
                 let h = geo.size.height
                 ZStack {
-                    glow(color: pal.glowBlue, opacity: dark ? 0.20 : 0.35)
+                    glow(color: pal.glowBlue, opacity: (dark ? 0.20 : 0.35) * glass)
                         .frame(width: 560, height: 400)
                         .position(x: w * 0.78, y: h * 0.30)
-                    glow(color: pal.glowPurple, opacity: dark ? 0.14 : 0.30)
+                    glow(color: pal.glowPurple, opacity: (dark ? 0.14 : 0.30) * glass)
                         .frame(width: 500, height: 370)
                         .position(x: w * 0.55, y: h * 0.85)
-                    glow(color: pal.glowTeal, opacity: dark ? 0.10 : 0.28)
+                    glow(color: pal.glowTeal, opacity: (dark ? 0.10 : 0.28) * glass)
                         .frame(width: 400, height: 300)
                         .position(x: w * 0.30, y: h * 0.60)
                 }
