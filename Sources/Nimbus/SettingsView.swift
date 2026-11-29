@@ -1,9 +1,16 @@
 import SwiftUI
+import AppKit
+import ServiceManagement
 
 struct SettingsView: View {
     @EnvironmentObject var state: AppState
 
     private var busy: Bool { state.busy != nil }
+
+    /// 当前默认下载目录（UserDefaults "downloadDir"，缺省 ~/Downloads）
+    @State private var downloadDirPath: String = TransferEngine.defaultDownloadDirectory().path
+    @State private var launchAtLogin = false
+    @State private var launchMsg = ""
 
     private var themeSel: Binding<Int> {
         Binding(
@@ -32,6 +39,18 @@ struct SettingsView: View {
         )
     }
 
+    /// 上传分片大小（4/8/16/32 MB），SegControl 用下标 Binding（照 themeSel/periodSel 写法）。
+    private var chunkSizeSel: Binding<Int> {
+        let opts = [4, 8, 16, 32]
+        return Binding(
+            get: { opts.firstIndex(of: state.uploadChunkSizeMB) ?? 0 },
+            set: { i in
+                state.uploadChunkSizeMB = opts[i]
+                state.saveSettings()
+            }
+        )
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -47,6 +66,35 @@ struct SettingsView: View {
                         SegControl(labels: ["1 天", "7 天", "30 天", "永久"], selection: periodSel)
                     }
                     Divider().opacity(0.4)
+                    settingRow(title: "毛玻璃程度", desc: "背景模糊与透明强度 · \(Int(state.glassLevel * 100))%") {
+                        Slider(value: $state.glassLevel, in: 0.3...1.0)
+                            .frame(width: 150)
+                            .onChange(of: state.glassLevel) { _ in state.saveSettings() }
+                    }
+                    Divider().opacity(0.4)
+                    settingRow(title: "默认下载目录", desc: downloadDirPath) {
+                        GhostButton(title: "更改") {
+                            pickDownloadDir()
+                        }
+                    }
+                    Divider().opacity(0.4)
+                    settingRow(title: "上传并发", desc: "单文件同时上传的分片数 · 默认 4") {
+                        HStack(spacing: 10) {
+                            Text("\(state.uploadParallelism)")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(state.pal.text)
+                                .monospacedDigit()
+                                .frame(width: 16, alignment: .trailing)
+                            Stepper("", value: $state.uploadParallelism, in: 1...8)
+                                .labelsHidden()
+                                .onChange(of: state.uploadParallelism) { _ in state.saveSettings() }
+                        }
+                    }
+                    Divider().opacity(0.4)
+                    settingRow(title: "上传分片大小", desc: "分片须在 30 秒内传完，并发太高会失败；SVIP 可试 16 MB") {
+                        SegControl(labels: ["4 MB", "8 MB", "16 MB", "32 MB"], selection: chunkSizeSel)
+                    }
+                    Divider().opacity(0.4)
                     settingRow(title: "本地缓存",
                                desc: "应用缓存目录 · 当前 \(fmtSize(state.cacheSize))") {
                         GhostButton(title: "清理缓存") {
@@ -60,8 +108,32 @@ struct SettingsView: View {
                             state.cacheSize = LocalStore.dirSize(LocalStore.cacheDir())
                         }
                     }
+                    Divider().opacity(0.4)
+                    settingRow(title: "开机时启动", desc: "登录 Mac 后自动打开 Nimbus") {
+                        Toggle("", isOn: $launchAtLogin)
+                            .labelsHidden()
+                            .onChange(of: launchAtLogin) { v in setLaunchAtLogin(v) }
+                    }
+                    Divider().opacity(0.4)
+                    settingRow(title: "退出时记住窗口位置", desc: "下次打开恢复到上次的样子") {
+                        Toggle("", isOn: $state.rememberWindowPosition)
+                            .labelsHidden()
+                            .onChange(of: state.rememberWindowPosition) { _ in
+                                state.saveRememberWindowPosition()
+                            }
+                    }
+                    if !launchMsg.isEmpty {
+                        Text(launchMsg)
+                            .font(.system(size: 12.5))
+                            .foregroundColor(state.pal.danger)
+                            .padding(.top, 8)
+                    }
                 }
                 .cardStyle(state.pal, padding: 20)
+                .onAppear {
+                    launchAtLogin = SMAppService.mainApp.status == .enabled
+                    downloadDirPath = TransferEngine.defaultDownloadDirectory().path
+                }
 
                 // 全盘 API 授权
                 VStack(alignment: .leading, spacing: 0) {
@@ -160,6 +232,32 @@ struct SettingsView: View {
                 .padding(.top, 14)
             }
             .padding(EdgeInsets(top: 22, leading: 24, bottom: 24, trailing: 24))
+        }
+    }
+
+    private func pickDownloadDir() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = TransferEngine.defaultDownloadDirectory()
+        panel.message = "选择默认下载目录"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        TransferEngine.setDefaultDownloadDirectory(url)
+        downloadDirPath = url.path
+    }
+
+    private func setLaunchAtLogin(_ on: Bool) {
+        do {
+            if on {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            launchMsg = ""
+        } catch {
+            launchAtLogin = !on
+            launchMsg = "设置开机启动失败：\(error.localizedDescription)"
         }
     }
 
