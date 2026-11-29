@@ -670,15 +670,12 @@ struct DetailModalView: View {
         let entries = state.selectedEntries()
         if entries.count == 1, let it = entries.first {
             VStack(alignment: .leading, spacing: 0) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(LinearGradient(
-                            colors: [Palette.rgba(90, 140, 220, 71), Palette.rgba(40, 60, 110, 56)],
-                            startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .frame(height: 100)
-                    FileGlyph(entry: it, size: 46)
-                }
-                .padding(.top, 14)
+                // 详情顶部图标：去掉原来 100pt 高的宽灰渐变横条（又宽又不协调），
+                // 改成和文件网格同款的原生 Finder 图标（FileGlyph 已是 NSWorkspace
+                // 系统图标），居中显示，64pt 适中（参考 Finder 预览里的图标大小）。
+                FileGlyph(entry: it, size: 64)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.top, 18)
                 Text(it.name)
                     .font(.system(size: 16.5, weight: .semibold))
                     .foregroundColor(state.pal.text)
