@@ -834,6 +834,22 @@ final class XpanClient {
             let fkeys = (jdict(first)?.keys.sorted() ?? []).joined(separator: ",")
             diag += " · 首项字段：\(fkeys)"
         }
+        if !items.isEmpty { return (items, diag) }
+        // xpan 说 0 项：再探 PCS 同源接口（同 token、同账号回收站的另一路
+        // 读法，pcs.baidu.com/rest/2.0/pcs/file 也认 access_token）：有
+        // 结果就用它；探路失败只记进诊断，不抛错、不覆盖 xpan 的结果。
+        // （2026-11-30 实测：xpan errno 0、list 0 项，客户端链路已查无错，
+        // 只能是服务端对这个 token 这样回，必须换一路读法交叉验证。）
+        do {
+            let pv = try get("https://pcs.baidu.com/rest/2.0/pcs/file",
+                             [("method", "listrecycle"),
+                              ("start", "0"), ("limit", "1000")])
+            let pitems = XpanClient.parseItems(pv)
+            diag += " · PCS 备用：list 含 \(jarr(jval(pv, "list"))?.count ?? -1) 项"
+            if !pitems.isEmpty { return (pitems, diag) }
+        } catch {
+            diag += " · PCS 备用失败：\(errString(error))"
+        }
         return (items, diag)
     }
 

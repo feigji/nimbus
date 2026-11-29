@@ -462,10 +462,13 @@ struct PickerModalView: View {
     /// 打开时由调用方设好的 picker.cur 初始化：转存“更改”时是当前 tDest，
     /// 移动/复制时是 "/"。未显式选中过时确认用所在位置（见 confirm）。
     @State private var selectedPath: String?
-    /// 最近一次双击的时间（与转存行同理，防手势触发顺序颠倒导致误选中）。
-    /// 单击不再用 0.25 秒延迟的 DispatchWorkItem：高亮要立即响应，
-    /// 延迟 + 每次点都取消重排，是“要点好几下才切换”的主因之一。
-    @State private var lastPickerDoubleTap = Date.distantPast
+    /// 最近一次点按的时间与路径：单击/双击不用两个手势区分——SwiftUI 的
+    /// onTapGesture(count: 1) + onTapGesture(count: 2) 并存时，单击要等
+    /// 约 0.25 秒看后面有没有第二下来排除双击，高亮总慢半拍，看着就卡。
+    /// 改成一个手势 + 时间戳：第一次点立即高亮，0.3 秒内再点同一项才算
+    /// 双击进入；双击进入本来就要把该文件夹记为已选中，闪一下无妨。
+    @State private var lastPickerTapPath = ""
+    @State private var lastPickerTapTime = Date.distantPast
 
     /// 面包屑：当前目录写成“根目录 > apps > CloudDrive”，根目录显示为“根目录”。
     private var breadcrumb: String {
@@ -552,21 +555,25 @@ struct PickerModalView: View {
                         // 切目录滑动过渡互不干扰（FilesView 同款做法）。
                         .animation(.easeOut(duration: 0.2), value: sel)
                         .onTapGesture {
-                            // 单击立即高亮：点下去马上 set，不等双击判定；
-                            // 双击进入时本就把该文件夹记为已选中，闪一下无妨。
-                            if Date().timeIntervalSince(self.lastPickerDoubleTap) > 0.3 {
-                                withAnimation(.easeOut(duration: 0.2)) {
+                            let now = Date()
+                            if d.path == lastPickerTapPath,
+                               now.timeIntervalSince(lastPickerTapTime) < 0.3 {
+                                // 双击：进入下一层（同时记为已选中）。
+                                lastPickerTapPath = ""
+                                lastPickerTapTime = .distantPast
+                                selectedPath = d.path
+                                state.picker.navDirection = 1
+                                state.picker.cur = d.path
+                                state.picker.loaded = false
+                                state.loadDir(.picker)
+                            } else {
+                                // 单击：立即高亮，不等任何判定。
+                                lastPickerTapPath = d.path
+                                lastPickerTapTime = now
+                                withAnimation(.easeOut(duration: 0.15)) {
                                     self.selectedPath = d.path
                                 }
                             }
-                        }
-                        .onTapGesture(count: 2) {
-                            lastPickerDoubleTap = Date()
-                            selectedPath = d.path
-                            state.picker.navDirection = 1
-                            state.picker.cur = d.path
-                            state.picker.loaded = false
-                            state.loadDir(.picker)
                         }
                     }
                 }

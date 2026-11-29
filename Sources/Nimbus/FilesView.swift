@@ -478,6 +478,11 @@ struct FilesGridView: View {
     @EnvironmentObject var state: AppState
     /// 当前悬停的卡片（FileEntry.id = path），nil = 无悬停。
     @State private var hoveredId: String? = nil
+    /// 最近一次点按（路径+时间）：单双击一个手势 + 时间戳判定——两个
+    /// onTapGesture 并存时单击要等约 0.25 秒排除双击才触发，选中看着卡
+    ///（Picker 弹窗同款根因）；第一次点立即选中，0.3 秒内再点同一项算双击。
+    @State private var lastTapPath = ""
+    @State private var lastTapTime = Date.distantPast
 
     /// 访达图标视图（2026-11-29 用户以访达截图为准）：自适应列、排紧凑，
     /// 每格内容定宽 116，图标 64pt、名字在图标下方（只显示名字，不显示
@@ -523,11 +528,18 @@ struct FilesGridView: View {
                     .transition(.opacity.combined(with: .offset(y: 7)))
                     .animation(.easeOut(duration: 0.32).delay(Double(i) * 0.025),
                                value: state.fCur)
-                    .onTapGesture(count: 2) {
-                        if state.busy == nil { tap(e, double: true) }
-                    }
-                    .onTapGesture(count: 1) {
-                        tap(e, double: false)
+                    .onTapGesture {
+                        let now = Date()
+                        if e.path == lastTapPath,
+                           now.timeIntervalSince(lastTapTime) < 0.3 {
+                            lastTapPath = ""
+                            lastTapTime = .distantPast
+                            if state.busy == nil { tap(e, double: true) }
+                        } else {
+                            lastTapPath = e.path
+                            lastTapTime = now
+                            tap(e, double: false)
+                        }
                     }
                     .contextMenu { RowContextMenu(entry: e) }
                 }
@@ -560,6 +572,10 @@ struct FilesListView: View {
     @EnvironmentObject var state: AppState
     /// 当前悬停的行（FileEntry.id = path），nil = 无悬停。
     @State private var hoveredId: String? = nil
+    /// 最近一次点按（路径+时间）：与网格同理，单双击一个手势 + 时间戳
+    /// 判定，不用两个 onTapGesture 并存（单击要等 0.25 秒排除双击）。
+    @State private var lastTapPath = ""
+    @State private var lastTapTime = Date.distantPast
 
     var body: some View {
         ScrollView {
@@ -601,11 +617,18 @@ struct FilesListView: View {
                     .transition(.opacity.combined(with: .offset(y: 7)))
                     .animation(.easeOut(duration: 0.32).delay(Double(i) * 0.025),
                                value: state.fCur)
-                    .onTapGesture(count: 2) {
-                        if state.busy == nil { tap(e, double: true) }
-                    }
-                    .onTapGesture(count: 1) {
-                        tap(e, double: false)
+                    .onTapGesture {
+                        let now = Date()
+                        if e.path == lastTapPath,
+                           now.timeIntervalSince(lastTapTime) < 0.3 {
+                            lastTapPath = ""
+                            lastTapTime = .distantPast
+                            if state.busy == nil { tap(e, double: true) }
+                        } else {
+                            lastTapPath = e.path
+                            lastTapTime = now
+                            tap(e, double: false)
+                        }
                     }
                     .contextMenu { RowContextMenu(entry: e) }
                 }
