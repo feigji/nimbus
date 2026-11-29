@@ -17,6 +17,8 @@ struct NimbusApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var frameObservers: [NSObjectProtocol] = []
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         DispatchQueue.main.async {
             for window in NSApp.windows {
@@ -25,6 +27,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 window.isOpaque = false
                 window.backgroundColor = .clear
             }
+            // 记住窗口位置：开着时恢复上次 frame（UserDefaults "windowFrame"）
+            if UserDefaults.standard.object(forKey: "rememberWindowPosition") as? Bool ?? true,
+               let saved = UserDefaults.standard.string(forKey: "windowFrame"),
+               let window = NSApp.windows.first {
+                let frame = NSRectFromString(saved)
+                if frame.width >= 980, frame.height >= 640,
+                   let screen = window.screen ?? NSScreen.main,
+                   screen.visibleFrame.intersects(frame) {
+                    window.setFrame(frame, display: true)
+                }
+            }
+        }
+        // 窗口移动/缩放时落盘 frame（只在记住位置开着时写）
+        let center = NotificationCenter.default
+        for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
+            let obs = center.addObserver(forName: name, object: nil, queue: .main) { note in
+                guard UserDefaults.standard.object(forKey: "rememberWindowPosition") as? Bool ?? true,
+                      let window = note.object as? NSWindow,
+                      window.title == "Nimbus" else { return }
+                UserDefaults.standard.set(NSStringFromRect(window.frame), forKey: "windowFrame")
+            }
+            frameObservers.append(obs)
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if UserDefaults.standard.object(forKey: "rememberWindowPosition") as? Bool ?? true,
+           let window = NSApp.windows.first(where: { $0.title == "Nimbus" }) {
+            UserDefaults.standard.set(NSStringFromRect(window.frame), forKey: "windowFrame")
         }
     }
 
