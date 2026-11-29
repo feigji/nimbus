@@ -36,12 +36,13 @@ struct RootView: View {
         // 配置逻辑见 NimbusApp.swift 的 configureNimbusWindow。
         .background(WindowAccessorView())
         .frame(minWidth: 980, idealWidth: 1180, minHeight: 640, idealHeight: 760)
-        // 窗口圆角：窗口已是 .hiddenTitleBar（见 NimbusApp.swift），
-        // 没有系统标题栏条可盖圆角；内容背景（BackgroundView / 侧边栏）
-        // 是方形铺满窗口的，在最外层裁成 28pt 连续圆角（2026-11-30 用户
-        // 反馈圆角还是小：之前这里只裁 17pt，NimbusApp 里 contentView
-        // 的 layer 设了 28pt 也没用——SwiftUI 内容先被 clipShape 裁到
-        // 17pt，窗口实际露出来的就是 17pt；两处必须改成同一个数）。
+        // 窗口圆角：窗口已无标题栏（configureNimbusWindow 删 .titled，
+        // 见 NimbusApp.swift），没有系统标题栏条可盖圆角；内容背景
+        // （BackgroundView / 侧边栏）是方形铺满窗口的，在最外层裁成
+        // 28pt 连续圆角（2026-11-30 用户反馈圆角还是小：之前这里只裁
+        // 17pt，NimbusApp 里 contentView 的 layer 设了 28pt 也没用——
+        // SwiftUI 内容先被 clipShape 裁到 17pt，窗口实际露出来的就是
+        // 17pt；两处必须改成同一个数）。
         // 弹窗居中于窗口，最宽 560pt、最小窗口 980×640 时离四角最近也
         // 有约 65pt（含 30pt 阴影），28pt 只裁四角 28pt 区域，不会裁到
         // 弹窗；窗口阴影由系统画在窗框外，也不受影响。红绿灯在左上约
@@ -111,6 +112,11 @@ struct SidebarView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            // 顶部拖拽手柄（无边框窗口用）：28pt 高、通栏宽的透明视图，
+            // 点空白处拖动窗口；红绿灯按钮在它上面（AppKit 层），点灯不受影响。
+            // 这里顶栏留白从 36pt 改成 8pt：28（手柄）+ 8 = 原来的 36，
+            // 品牌行位置不变。
+            DragHandleView().frame(height: 28)
             // 品牌
             HStack(spacing: 10) {
                 ZStack {
@@ -174,11 +180,15 @@ struct SidebarView: View {
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(state.pal.stroke, lineWidth: 1))
         }
-        // 顶部留空给系统红绿灯：.hiddenTitleBar 后红绿灯仍由系统画在
-        // 左上角（约 12~24pt 高、12~76pt 宽），内容顶到窗口边缘；
-        // 品牌行顶到 18pt 会压住红绿灯，照设计稿侧边栏的 traffic 行
-        // （设计稿里红绿灯占一行）留 36pt，品牌行落到红绿灯下方。
-        .padding(EdgeInsets(top: 36, leading: 14, bottom: 16, trailing: 14))
+        // 顶部留空给红绿灯：红绿灯由 configureNimbusWindow 自己摆在
+        // 左上角（约 8~20pt 高、12~64pt 宽，见 NimbusApp
+        // TrafficLightsView），内容顶到窗口边缘；品牌行顶到 18pt 会
+        // 压住红绿灯，照设计稿侧边栏的 traffic 行（设计稿里红绿灯占
+        // 一行）留 36pt，品牌行落到红绿灯下方。
+        // 顶部 28pt 是拖拽手柄（DragHandleView，与顶栏同款）：无边框后
+        // 标题栏没了，侧边栏顶上这块空白也要能拖窗口；手柄是 VStack
+        // 的直接子项（不是 background），在侧边栏底色前面，能收到点击。
+        .padding(EdgeInsets(top: 8, leading: 14, bottom: 16, trailing: 14))
         .background(state.pal.sidebar)
         .overlay(Rectangle().fill(state.pal.stroke).frame(width: 1), alignment: .trailing)
     }

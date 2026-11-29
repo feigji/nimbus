@@ -11,16 +11,15 @@ struct NimbusApp: App {
             RootView()
                 .environmentObject(state)
         }
-        // 全窗口圆角（照 Clash 那种一体圆角、无直角标题栏条）：
-        // .titleBar 会在窗口顶部画一条系统标题栏（直角、不透明），
-        // RootView 的 clipShape 只能裁 SwiftUI 内容、裁不到它，
-        // 所以顶栏永远是方的。改成 .hiddenTitleBar：标题栏隐藏，
-        // 系统只保留左上角红绿灯（仍由系统画、可点），内容顶到窗口
-        // 边缘，再由 RootView 的 clipShape(28) 统一裁圆角（须与
-        // configureNimbusWindow 里 contentView 的 layer 圆角同值，
-        // 否则露出的是两处里较小的那个）；
-        // 侧边栏顶部已留出红绿灯位置（见 SidebarView）。
-        // 最小尺寸与可缩放行为不变（.contentMinSize + minSize 980×640）。
+        // 无边框窗口（2026-11-30）：量过截图，系统标题栏窗口的框只有
+        // 约 12pt 圆角，顶上那条浅紫色带就是系统标题栏，不透明，盖住
+        // 了内容顶部的圆角，clipShape/layer 设 28pt 也裁不到它。
+        // 所以窗口直接去掉标题栏（.hiddenTitleBar 只是声明，真正去
+        // 标题栏在 configureNimbusWindow 里删 .titled），形状完全由
+        // 内容决定；红绿灯由 configure 里自己摆
+        // （standardWindowButton，拿不到时自绘圆兜底），拖动走顶栏
+        // DragHandleView。最小尺寸与可缩放行为不变
+        // （.contentMinSize + minSize 980×640）。
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
     }
@@ -73,15 +72,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// 红绿灯修复（任务 7）：统一的窗口配置入口，AppDelegate 与 WindowAccessor
-/// 共用一处，避免两处逻辑分叉。返回 true 表示本次改动了至少一项（调用方
-/// 据此决定是否下一 runloop 再补设一次）。所有赋值都是幂等的：值已对时
-/// 不写，避免反复触发布局。关键两项：titlebarAppearsTransparent = true +
-/// styleMask 加入 .fullSizeContentView，让内容区从窗口顶开始、深色背景
-/// 一直延伸到红绿灯下方；再配 backgroundColor = .clear + isOpaque = false，
-/// 标题栏区域不再按系统默认浅色绘制（截图里的浅紫色带就是它）。
-/// 不要改回 .titleBar（会丢圆角）。isMovableByWindowBackground = false
-/// 是旧修法：三指滑动曾被当成拖窗口，拖动只留给顶栏 DragHandleView。
+/// 无边框窗口配置（原“红绿灯修复”任务 7 的统一入口，AppDelegate 与
+/// WindowAccessor 共用一处，避免两处逻辑分叉）。返回 true 表示本次改动了
+/// 至少一项（调用方据此决定是否下一 runloop 再补设一次）。所有赋值都是
+/// 幂等的：值已对时不写，避免反复触发布局。关键改动（2026-11-30）：
+/// 直接删 .titled——量过截图，系统标题栏窗口的框只有约 12pt 圆角，顶上
+/// 那条浅紫色带就是系统标题栏，不透明，盖住了内容顶部的圆角，
+/// clipShape/layer 设 28pt 也裁不到它；没有标题栏就没有那条带，窗口
+/// 形状完全由内容（RootView clipShape 28 + 下面 contentView layer 28）
+/// 决定。保留 .closable/.miniaturizable/.resizable：红绿灯按钮靠它们
+/// 存在（standardWindowButton 才拿得到），窗口可缩放、可成为 key 窗口
+/// （键盘输入靠它）。isMovableByWindowBackground = false 是旧修法：
+/// 三指滑动曾被当成拖窗口，拖动只留给顶栏 DragHandleView。
 /// 全部是 macOS 13 可用 API。
 @discardableResult
 func configureNimbusWindow(_ window: NSWindow) -> Bool {
@@ -93,21 +95,27 @@ func configureNimbusWindow(_ window: NSWindow) -> Bool {
     if window.backgroundColor?.isEqual(NSColor.clear) != true {
         window.backgroundColor = .clear; changed = true
     }
-    if !window.titlebarAppearsTransparent {
-        window.titlebarAppearsTransparent = true; changed = true
-    }
-    if !window.styleMask.contains(.fullSizeContentView) {
-        window.styleMask.insert(.fullSizeContentView); changed = true
-    }
     if window.isMovableByWindowBackground {
         window.isMovableByWindowBackground = false; changed = true
     }
+    if window.styleMask.contains(.titled) {
+        window.styleMask.remove(.titled); changed = true
+    }
+    if !window.styleMask.contains(.resizable) {
+        window.styleMask.insert(.resizable); changed = true
+    }
+    if !window.styleMask.contains(.closable) {
+        window.styleMask.insert(.closable); changed = true
+    }
+    if !window.styleMask.contains(.miniaturizable) {
+        window.styleMask.insert(.miniaturizable); changed = true
+    }
     // 整个窗口外层圆角（2026-11-29 用户要求：按苹果的来、再大再圆润，
-    // 包括红绿灯那一侧）：系统标题栏窗口默认只有约 10pt 圆角；本窗口
-    // 已是透明底（isOpaque=false、backgroundColor=.clear）+ 内容铺满
-    // 标题栏，所以直接给内容视图的 layer 设圆角并裁剪，四个角一起变圆。
-    // 取 28pt：比系统默认大近三倍，红绿灯按钮（左上角约 20pt 处）仍在
-    // 裁剪圆弧内，不会被切掉；窗口阴影仍按系统轮廓画，几乎看不出差别。
+    // 包括红绿灯那一侧）：本窗口已是透明底（isOpaque=false、
+    // backgroundColor=.clear）+ 无标题栏，所以直接给内容视图的 layer
+    // 设圆角并裁剪，四个角一起变圆。取 28pt：比系统默认大近三倍，
+    // 红绿灯按钮（左上角约 20pt 处）仍在裁剪圆弧内，不会被切掉；
+    // 窗口阴影仍按系统轮廓画，几乎看不出差别。
     if let contentView = window.contentView {
         contentView.wantsLayer = true
         if contentView.layer?.cornerRadius != 28 {
@@ -117,7 +125,99 @@ func configureNimbusWindow(_ window: NSWindow) -> Bool {
             contentView.layer?.masksToBounds = true; changed = true
         }
     }
+    ensureTrafficLights(window)
     return changed
+}
+
+/// 无边框窗口的红绿灯（2026-11-30）：没有系统标题栏，红绿灯得自己摆。
+/// 先取系统标准按钮（styleMask 保留了 .closable/.miniaturizable/
+/// .resizable，standardWindowButton 能拿到真按钮，外观与悬停字形都与
+/// 系统一致）；拿不到的那个用自绘圆兜底（颜色与字形同系统）。
+/// 三个钮装进 76×28 的容器贴在内容左上角，随窗口缩放跟住左上；
+/// 容器本身点透（hitTest 只认三个圆），不挡顶栏拖拽与侧边栏点击。
+private func ensureTrafficLights(_ window: NSWindow) {
+    guard let contentView = window.contentView else { return }
+    let tag = 9001
+    let holder: TrafficLightsView
+    if let existing = contentView.viewWithTag(tag) as? TrafficLightsView {
+        holder = existing
+    } else {
+        holder = TrafficLightsView(frame: .zero)
+        holder.tag = tag
+        holder.autoresizingMask = [.maxXMargin, .minYMargin]
+        contentView.addSubview(holder)
+    }
+    holder.frame = NSRect(x: 0, y: contentView.bounds.height - 28, width: 76, height: 28)
+    let specs: [(NSWindow.ButtonType, Int, CGFloat, NSColor, String, Selector)] = [
+        (.closeButton, 9010, 12, NSColor(red: 1.0, green: 0.373, blue: 0.341, alpha: 1), "×", #selector(TrafficLightsView.closeClicked)),
+        (.miniaturizeButton, 9011, 32, NSColor(red: 0.996, green: 0.737, blue: 0.180, alpha: 1), "−", #selector(TrafficLightsView.miniaturizeClicked)),
+        (.zoomButton, 9012, 52, NSColor(red: 0.157, green: 0.784, blue: 0.251, alpha: 1), "+", #selector(TrafficLightsView.zoomClicked)),
+    ]
+    for (type, btnTag, x, color, glyph, action) in specs {
+        if let sys = window.standardWindowButton(type) {
+            if sys.superview !== holder {
+                sys.removeFromSuperview()
+                sys.frame = NSRect(x: x, y: 8, width: 12, height: 12)
+                sys.autoresizingMask = []
+                holder.addSubview(sys)
+            }
+        } else if holder.viewWithTag(btnTag) == nil {
+            let btn = TrafficLightButton(color: color, glyph: glyph)
+            btn.tag = btnTag
+            btn.frame = NSRect(x: x, y: 8, width: 12, height: 12)
+            btn.target = holder
+            btn.action = action
+            holder.addSubview(btn)
+        }
+    }
+}
+
+/// 红绿灯容器：本身点透，只把落进三个圆里的点击交给圆。
+final class TrafficLightsView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        for sub in subviews where sub.frame.contains(point) {
+            return sub.hitTest(convert(point, to: sub))
+        }
+        return nil
+    }
+
+    @objc func closeClicked() { window?.close() }
+    @objc func miniaturizeClicked() { window?.miniaturize(nil) }
+    @objc func zoomClicked() { window?.zoom(nil) }
+}
+
+/// 自绘红绿灯圆（standardWindowButton 拿不到时才用）：12pt 圆，
+/// 悬停显示 ×/−/+ 字形（与系统一致）。
+final class TrafficLightButton: NSButton {
+    private let glyph: String
+
+    init(color: NSColor, glyph: String) {
+        self.glyph = glyph
+        super.init(frame: NSRect(x: 0, y: 0, width: 12, height: 12))
+        isBordered = false
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        layer?.backgroundColor = color.cgColor
+        setGlyph(false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow], owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) { setGlyph(true) }
+    override func mouseExited(with event: NSEvent) { setGlyph(false) }
+
+    private func setGlyph(_ show: Bool) {
+        attributedTitle = NSAttributedString(string: show ? glyph : "", attributes: [
+            .font: NSFont.systemFont(ofSize: 10, weight: .semibold),
+            .foregroundColor: NSColor.black.withAlphaComponent(0.55),
+        ])
+    }
 }
 
 /// 红绿灯修复（任务 7）：挂在视图层级里的窗口配置器（挂在 RootView 最外层）。
