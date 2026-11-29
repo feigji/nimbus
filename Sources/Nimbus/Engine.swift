@@ -61,8 +61,14 @@ enum Job {
     case xQuota
     case xRename(path: String, newName: String)
     case xMove(path: String, dest: String)
+    case xMoveMulti(paths: [String], dest: String) // 多选移动：一次 Job 内逐个移，避免撞 send() 串行队列
+    case xCopy(paths: [String], dest: String)
+    case xMkdir(path: String)
     case xDelete(paths: [String])
     case bdRm(relPaths: [String]) // 无 token 时用 bdpan rm 删除 bdpan 区文件
+    /// 上传：bdpan upload <本地路径> <网盘路径>（skill 文档命令），一次 Job 传多个文件，
+    /// 逐个跑子进程；上传不走 JSON 信封，按进程退出码判结果。
+    case bdUpload(files: [(local: URL, remote: String)])
     case xRecycleList
     case xRecycleRestore(fsids: [String])
     case xRecycleDelete(fsids: [String])
@@ -86,7 +92,7 @@ enum JobResult {
     case xSearch(Result<[FileEntry], String>)
     case xUinfo(Result<Any, String>)
     case xQuota(Result<(UInt64, UInt64), String>)
-    /// 通用文件操作结果：tag ∈ rename/move/delete/restore/recycle_delete/recycle_clear
+    /// 通用文件操作结果：tag ∈ rename/move/copy/mkdir/delete/upload/restore/recycle_delete/recycle_clear
     case fileOp(String, Result<String, String>)
     case xRecycleList(Result<[FileEntry], String>)
     case tokenCheck(Result<Any, String>) // SaveToken 的校验结果（uinfo）
@@ -309,6 +315,56 @@ final class Engine {
         return .success("转存成功，\(moved) 个文件已存入 \(dest)")
     }
 
+    /// 上传：逐个跑 `bdpan upload <本地路径> <网盘路径>`（skill 文档命令）。
+    /// upload 不是 JSON 信封命令：不用 runJSON，单独跑子进程并按退出码判结果，
+    /// 失败时把 stderr 末尾作为原因返回。注意 runProcess 不返回退出码，
+    /// 这里复用同样的双通道读法单独实现。
+    private func doUpload(_ files: [(local: URL, remote: String)]) -> Result<String, String> {
+        if files.isEmpty { return .failure("没有选到文件") }
+        var done = 0
+        for f in files {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: bd.bin)
+            // upload 不走 --json（输出不是 JSON 信封），其余会话参数与其它命令一致。
+            p.arguments = ["upload", f.local.path, f.remote] + commonArgs(scene: "上传文件")
+                .filter { $0 != "--json" }
+            let outPipe = Pipe()
+            let errPipe = Pipe()
+            p.standardOutput = outPipe
+            p.standardError = errPipe
+            do {
+                try p.run()
+            } catch {
+                return .failure("无法运行 bdpan：\(error.localizedDescription)")
+            }
+            var outData = Data()
+            var errData = Data()
+            let group = DispatchGroup()
+            group.enter()
+            DispatchQueue.global().async {
+                outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                group.leave()
+            }
+            group.enter()
+            DispatchQueue.global().async {
+                errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                group.leave()
+            }
+            group.wait()
+            p.waitUntilExit()
+            guard p.terminationStatus == 0 else {
+                let err = (String(data: errData, encoding: .utf8) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let out = (String(data: outData, encoding: .utf8) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let detail = [err, out].first { !$0.isEmpty } ?? "bdpan 上传失败"
+                return .failure("上传「\(f.local.lastPathComponent)」失败：\(String(detail.suffix(300)))")
+            }
+            done += 1
+        }
+        return .success("已上传 \(done) 个文件")
+    }
+
     // -----------------------------------------------------------------------
     // 任务执行（同步，在引擎队列上调用）
     // -----------------------------------------------------------------------
@@ -349,6 +405,20 @@ final class Engine {
             return .fileOp("rename", withXpan { try $0.rename(path, newName) }.map { _ in "已重命名" })
         case .xMove(let path, let dest):
             return .fileOp("move", withXpan { try $0.moveTo(path, dest) }.map { _ in "已移动到 \(dest)" })
+        case .xMoveMulti(let paths, let dest):
+            let r: Result<Void, String> = withXpan { x in
+                for p in paths { try x.moveTo(p, dest) }
+            }
+            return .fileOp("move", r.map { _ in "已移动 \(paths.count) 项到 \(dest)" })
+        case .xCopy(let paths, let dest):
+            let r: Result<Void, String> = withXpan { x in
+                for p in paths { try x.copyTo(p, dest) }
+            }
+            return .fileOp("copy", r.map { _ in "已复制 \(paths.count) 项到 \(dest)" })
+        case .xMkdir(let path):
+            return .fileOp("mkdir", withXpan { try $0.createDir(path) }.map { _ in "已新建文件夹" })
+        case .bdUpload(let files):
+            return .fileOp("upload", doUpload(files))
         case .xDelete(let paths):
             return .fileOp("delete", withXpan { try $0.deletePaths(paths) }.map { _ in "已删除（可在回收站恢复）" })
         case .bdRm(let relPaths):
