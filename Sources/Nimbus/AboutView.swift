@@ -3,6 +3,12 @@ import SwiftUI
 struct AboutView: View {
     @EnvironmentObject var state: AppState
 
+    /// 应用版本号：从 Info.plist 的 CFBundleShortVersionString 读，不再写死，
+    /// 以后改 packaging/Info.plist 一处，关于页与“访达显示版本”自动同步。
+    private var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.0"
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
@@ -22,7 +28,7 @@ struct AboutView: View {
                     .font(.system(size: 21, weight: .bold))
                     .foregroundColor(state.pal.text)
                     .padding(.top, 12)
-                Text("版本 0.3.0 · 百度网盘 macOS 客户端")
+                Text("版本 \(appVersion) · 百度网盘 macOS 客户端")
                     .font(.system(size: 13))
                     .foregroundColor(state.pal.muted)
                     .padding(.top, 5)
