@@ -61,6 +61,8 @@ struct TransferView: View {
                         if state.hasToken {
                             state.picker.open = true
                             state.picker.forMove = false
+                            state.picker.forCopy = false
+                            state.picker.navDirection = 1
                             state.picker.cur = "/"
                             state.picker.loaded = false
                             state.loadDir(.picker)
@@ -100,7 +102,7 @@ struct TransferView: View {
 
                 if !state.tItems.isEmpty {
                     VStack(spacing: 0) {
-                        ForEach(state.tItems) { item in
+                        ForEach(Array(state.tItems.enumerated()), id: \.element.id) { idx, item in
                             HStack(spacing: 13) {
                                 Button {
                                     if state.tSelected.contains(item.fsId) {
@@ -109,21 +111,9 @@ struct TransferView: View {
                                         state.tSelected.insert(item.fsId)
                                     }
                                 } label: {
-                                    ZStack {
-                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                            .fill(state.tSelected.contains(item.fsId)
-                                                  ? state.pal.accent : Color.clear)
-                                            .frame(width: 20, height: 20)
-                                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                                .strokeBorder(state.tSelected.contains(item.fsId)
-                                                              ? state.pal.accent
-                                                              : state.pal.text.opacity(0.3), lineWidth: 1.5))
-                                        if state.tSelected.contains(item.fsId) {
-                                            Image(systemName: "checkmark")
-                                                .font(.system(size: 11, weight: .bold))
-                                                .foregroundColor(.white)
-                                        }
-                                    }
+                                    // 勾号描边画出（v7：stroke-dashoffset 23→0，.2s + scale .55→1）
+                                    AnimatedCheckmark(on: state.tSelected.contains(item.fsId),
+                                                      accent: state.pal.accent)
                                 }
                                 .buttonStyle(.plain)
 
@@ -158,6 +148,9 @@ struct TransferView: View {
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 12)
+                            .transition(.opacity.combined(with: .offset(y: 7)))
+                            .animation(.easeOut(duration: 0.3).delay(Double(idx) * 0.025),
+                                       value: state.tItems.count)
                         }
                     }
                     .cardStyle(state.pal, padding: 10)
@@ -205,5 +198,49 @@ struct TransferView: View {
             }
             .padding(EdgeInsets(top: 22, leading: 24, bottom: 24, trailing: 24))
         }
+    }
+}
+
+/// 勾选框：勾号用 trim 描边画出（v7：stroke-dashoffset 23→0，.2s，延迟 .03s）
+/// + scale .55→1（.18s）
+struct AnimatedCheckmark: View {
+    var on: Bool
+    var accent: Color
+    @State private var progress: CGFloat = 0
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(on ? accent : Color.clear)
+                .frame(width: 20, height: 20)
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(on ? accent : Color.white.opacity(0.3), lineWidth: 1.5))
+            CheckmarkShape()
+                .trim(from: 0, to: progress)
+                .stroke(Color.white, style: StrokeStyle(lineWidth: 2.6, lineCap: .round,
+                                                        lineJoin: .round))
+                .frame(width: 12, height: 12)
+                .scaleEffect(on ? 1 : 0.55)
+        }
+        .onAppear { progress = on ? 1 : 0 }
+        .onChange(of: on) { v in
+            withAnimation(.easeOut(duration: 0.2).delay(0.03)) {
+                progress = v ? 1 : 0
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: on)
+    }
+}
+
+struct CheckmarkShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX + rect.width * 0.18,
+                           y: rect.minY + rect.height * 0.54))
+        p.addLine(to: CGPoint(x: rect.minX + rect.width * 0.44,
+                              y: rect.minY + rect.height * 0.78))
+        p.addLine(to: CGPoint(x: rect.minX + rect.width * 0.84,
+                              y: rect.minY + rect.height * 0.22))
+        return p
     }
 }
