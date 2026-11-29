@@ -2,18 +2,35 @@ name: Build Nimbus (macOS)
 
 on:
   push:
-    branches: [main]
+    branches: [main, nimbus-v7-download]
   workflow_dispatch:
 
 jobs:
   build:
-    runs-on: macos-15
+    # macos-26 已验证存在：actions/runner-images 的 macOS 26 arm64 镜像
+    # 清单（image 20261123.0526.1，2026-11-29 查阅）列出 macos-26 标签。
+    # 注意：只验证了公开镜像存在，未在本仓库账号下实际跑通过；
+    # 若该账号/套餐无法分配 macos-26 runner，回退办法是把下面这一行
+    # 改回 macos-15（上一个可用 runner），不要同时写两个 runner。
+    runs-on: macos-26
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Swift version
-        run: swift --version
+      # 固定 Xcode，避免镜像默认版本悄悄变化导致构建结果漂移。
+      # 版本依据：上述 macos-26-arm64 镜像清单，Xcode 26.6（build 17F113）
+      # 为该镜像默认版本，路径 /Applications/Xcode_26.6.app（同时也是
+      # /Applications/Xcode.app 的指向目标）。若未来镜像移除 26.6，
+      # 本步会明确失败，请按当时镜像清单更新为新的默认版本，不要静默回退。
+      # 不用 setup-xcode 第三方 action：xcode-select 是系统自带工具，
+      # 路径已在官方镜像清单中核对，无额外依赖。
+      - name: Select Xcode 26.6
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app
+          sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
+          xcodebuild -version
+          swift --version
 
       - name: Build & assemble Nimbus.app
         run: bash packaging/assemble.sh
@@ -50,9 +67,22 @@ jobs:
           ditto -c -k --keepParent Nimbus.app Nimbus-app.zip
           ls -la Nimbus-app.zip
 
-      - name: Upload artifact
+      # DMG：与 zip 并存的分发格式，ad-hoc 签名方式不变
+      #（assemble.sh 仍做 codesign --sign -，本步只打包不重签）。
+      # 路径与 assemble.sh 产物一致：build/Nimbus.app。
+      - name: Make DMG
+        run: |
+          set -euo pipefail
+          test -d build/Nimbus.app
+          hdiutil create -volname Nimbus -srcfolder build/Nimbus.app -ov -format UDZO build/Nimbus.dmg
+          hdiutil verify build/Nimbus.dmg
+          ls -lh build/Nimbus.dmg
+
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: Nimbus-app
-          path: build/Nimbus-app.zip
+          path: |
+            build/Nimbus-app.zip
+            build/Nimbus.dmg
           if-no-files-found: error
