@@ -67,13 +67,14 @@ enum LocalStore {
             .appendingPathComponent("UploadTmp", isDirectory: true)
     }
 
-    /// 流媒体播放缓存目录：StreamCache/<fs_id>.bin（分块缓存）+
-    /// <fs_id>.json（已完成块索引）。只归 Nimbus 所有，设置页可清。
+    /// 流媒体播放缓存目录：StreamCache/<fs_id>/000123.chunk（每块 1MB，
+    /// 只存已下载的块）+ <fs_id>.json（元数据）。只归 Nimbus 所有，设置页可清。
+    /// v0.5.0 的旧版单文件 <fs_id>.bin 首次遇到即删（见 StreamCache）。
     static func streamCacheDir() -> URL {
         appSupportDir().appendingPathComponent("StreamCache", isDirectory: true)
     }
 
-    /// 流媒体播放缓存总大小（.bin 文件合计；设置页“播放缓存”显示用）。
+    /// 流媒体播放缓存总大小（StreamCache 下全部文件合计；设置页“播放缓存”显示用）。
     static func streamCacheSize() -> UInt64 {
         dirSize(streamCacheDir())
     }

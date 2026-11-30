@@ -244,6 +244,21 @@ struct GlassActionBar: View {
     /// 不是胶囊）；其余主题保持胶囊 999。
     private var barRadius: CGFloat { state.theme == .transparent ? 20 : 999 }
 
+    /// Liquid Glass（v0.5.1，对比页定稿）：浅色与透明主题用；深色主题保持原配方不动。
+    private var useLiquidGlass: Bool { state.theme != .dark }
+    /// 液态玻璃乳白底：浅色 0.70→0.50，透明 0.42→0.22（对比页 Liquid Glass 版参数）。
+    private var liquidFill: [Color] {
+        if state.theme == .light {
+            [Color.white.opacity(0.70), Color.white.opacity(0.50)]
+        } else {
+            [Color.white.opacity(0.42), Color.white.opacity(0.22)]
+        }
+    }
+    /// 液态玻璃亮边：上边最亮、往下渐暗（极薄亮边，上边更亮）。
+    private var liquidBorderColors: [Color] {
+        [Color.white.opacity(0.90), Color.white.opacity(0.50), Color.white.opacity(0.30)]
+    }
+
     /// 玻璃版描边：极淡玻璃边（亮边从 G 方案的 .65 收到 .28，
     /// 泛白就是它叠出来的）；其余主题保持原配方。
     private var borderColors: [Color] {
@@ -290,10 +305,16 @@ struct GlassActionBar: View {
             gbDivider
             gbButton("下载", "arrow.down") { state.downloadSelected() }
             gbShareButton()
-            // 用 IINA 播放（流媒体一期）：只在单选一个视频文件时出现。
+            // 用 IINA 播放：只在单选一个视频文件时出现；已播满 2 个时变灰，
+            // 悬停提示（不再用文件页红色大字报）；已在播的那个仍可点（重开）。
             if single, let e = state.selectedEntry(),
                classify(name: e.name, category: e.category, isDir: false) == 1 {
-                gbButton("IINA", "play.fill") { state.playInIINA(entry: e) }
+                let iinaFull = state.streamPlayer.playing.count >= StreamPlaybackManager.maxConcurrentStreams
+                    && !state.streamPlayer.isPlaying(fsId: Int64(e.fsid) ?? 0)
+                gbButton("IINA", "play.fill", enabled: !iinaFull,
+                         help: iinaFull ? "已在播 2 个视频，请先停掉一个。" : "") {
+                    state.playInIINA(entry: e)
+                }
             }
             gbButton("移动", "arrow.up.arrow.down") { state.openPickerForMove() }
             // 设计稿玻璃条只有 7 个按钮（下载/分享/移动/复制/重命名/详情/删除），
@@ -337,26 +358,21 @@ struct GlassActionBar: View {
         .padding(EdgeInsets(top: 12, leading: 24, bottom: 12, trailing: 14))
         .background(
             ZStack {
-                if state.theme == .transparent {
-                    // 玻璃版（对比页定稿，2026-11-30）：像第二块玻璃盖在整窗
-                    // 这块大玻璃上——只留一成玻璃白 + 极淡玻璃边 + 轻阴影；
-                    // 深色系统下底更透、白字。浅色主题保持 G 方案（纯透明）
-                    // 不变，深色主题保持 .hudWindow 配方不变。
+                if useLiquidGlass {
+                    // Liquid Glass（v0.5.1，对比页定稿）：半透明乳白液态玻璃，
+                    // 不是纯白卡也不是全透——真模糊 + 饱和度/亮度微微提上去，
+                    // 底下的内容隐隐透过来；顶部一道亮面模拟高光。
+                    // 浅色与透明主题用，深色主题保持 .hudWindow 配方不变。
                     Color.clear.background(.ultraThinMaterial)
-                    Color.white.opacity(state.dark ? 0.06 : 0.10)
-                } else if state.dark {
+                    LinearGradient(colors: liquidFill,
+                                   startPoint: .top, endPoint: .bottom)
+                    LinearGradient(colors: [Color.white.opacity(0.35), Color.white.opacity(0.0)],
+                                   startPoint: .top, endPoint: .center)
+                } else {
                     GlassBackground()
                     LinearGradient(
                         colors: [Color.white.opacity(0.13), Color.white.opacity(0.045),
                                  Color.white.opacity(0.07)],
-                        startPoint: .top, endPoint: .bottom)
-                } else {
-                    // G 方案：全透明玻璃——不用 .hudWindow（它自带深色底，
-                    // 会把条子染暗），只靠 ultraThinMaterial 的模糊 + 一丝
-                    // 白亮面成形；可读性全靠近黑的字，删除仍是红色。
-                    Color.clear.background(.ultraThinMaterial)
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.05), Color.white.opacity(0.0)],
                         startPoint: .top, endPoint: .bottom)
                 }
             }
@@ -365,7 +381,7 @@ struct GlassActionBar: View {
         .overlay(
             RoundedRectangle(cornerRadius: barRadius, style: .continuous)
                 .strokeBorder(
-                    LinearGradient(colors: borderColors,
+                    LinearGradient(colors: useLiquidGlass ? liquidBorderColors : borderColors,
                         startPoint: .top, endPoint: .bottom),
                     lineWidth: 1)
         )
@@ -385,6 +401,7 @@ struct GlassActionBar: View {
 
     private func gbButton(_ title: String, _ icon: String,
                           enabled: Bool = true, danger: Bool = false,
+                          help: String = "",
                           action: @escaping () -> Void) -> some View {
         let hovered = hoveredButton == title
         return Button(action: action) {
@@ -410,6 +427,7 @@ struct GlassActionBar: View {
         .disabled(!enabled)
         // 设计稿 .gb-btn.disabled 是 opacity .32，不是 .4。
         .opacity(enabled ? 1 : 0.32)
+        .help(help)
         .onHover { hoveredButton = $0 ? title : nil }
         // 悬停背景 0.18s easeOut 淡入淡出（与关闭按钮、hoverLift 同一时长），不生硬出现。
         .animation(.easeOut(duration: 0.18), value: hovered)
@@ -489,9 +507,13 @@ struct RowContextMenu: View {
         // 真正的 SF Symbol Label（原生菜单画不出自定义 Path 图标，
         // 分享图标就是这么空掉的），所以这里用 play.fill，不用自画图标。
         if classify(name: entry.name, category: entry.category, isDir: entry.isDir) == 1 {
+            // 已播满 2 个时菜单项变灰（操作条同款规则；已在播的那个仍可点重开）。
+            let iinaFull = state.streamPlayer.playing.count >= StreamPlaybackManager.maxConcurrentStreams
+                && !state.streamPlayer.isPlaying(fsId: Int64(entry.fsid) ?? 0)
             Button { selectThen { state.playInIINA(entry: entry) } } label: {
                 Label("IINA", systemImage: "play.fill")
             }
+            .disabled(iinaFull)
         }
         Button { selectThen { state.openPickerForMove() } } label: {
             Label("移动", systemImage: "arrow.up.arrow.down")

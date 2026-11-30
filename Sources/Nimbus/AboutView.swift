@@ -96,10 +96,55 @@ struct AboutView: View {
                 .frame(maxWidth: 640)
                 .cardStyle(state.pal, padding: 20)
                 .padding(.top, 22)
+
+                // 更新日志（v0.5.1 新增）：每次发版在这里记一笔，写清新增、
+                // 优化与修复；与 KV 卡同宽 640。
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("更新日志")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(state.pal.text)
+                        .padding(.bottom, 12)
+                    changelogSection(version: "v0.5.1", date: "2026-11-30", items: [
+                        "播放优化：拖动秒切——拖动时立即取消旧预取，新位置全并发抢取，首个 256KB 到就出画面，不再等整块；首帧并行拉文件头、moov 尾与首块；预取窗口扩大到约 64MB；播放并发跟随下载并发设置。",
+                        "播放修复：关闭 IINA 窗口（或断开连接）8 秒后自动停止并释放名额，不再占着 2 个名额；缓存按实际下载字节计、不再预分配整文件，超出上限自动清理远离播放位置的旧片段，单个大文件也不再撑爆上限。",
+                        "界面：操作条与小弹窗在浅色、透明主题改为 iOS 26 Liquid Glass（半透明乳白玻璃 + 真模糊 + 亮边）；深色主题保持不变；播满 2 个时 IINA 按钮变灰并悬停提示，不再用红色大字。",
+                    ])
+                    changelogSection(version: "v0.5.0", date: "2026-11-30", items: [
+                        "新增流媒体播放：视频不用下载完就能用 IINA 播（本地中转 + 并行拉取 + 磁盘缓存 + 预取 + 链接过期自动刷新），最多同时播 2 个；任务页顶部可看正在播放。",
+                        "新增下载设置：并发（2/4/8/12/16）、分片（1/2/4/8MB）可调；播放缓存上限（1/2/4GB）可调、可清理。",
+                        "修复上传 errno 31363：createFile 补传 uploadid，38.7MB 文件上传恢复正常。",
+                    ])
+                }
+                .frame(maxWidth: 640)
+                .cardStyle(state.pal, padding: 20)
+                .padding(.top, 22)
             }
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 24)
             .padding(.bottom, 24)
         }
+    }
+
+    private func changelogSection(version: String, date: String, items: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(version)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(state.pal.text)
+                Text(date)
+                    .font(.system(size: 12.5))
+                    .foregroundColor(state.pal.muted)
+            }
+            .padding(.bottom, 2)
+            ForEach(items, id: \.self) { item in
+                HStack(alignment: .top, spacing: 6) {
+                    Text("•").foregroundColor(state.pal.muted)
+                    Text(item).foregroundColor(state.pal.muted)
+                }
+                .font(.system(size: 13.5))
+                .lineSpacing(3)
+            }
+        }
+        .padding(.bottom, 14)
     }
 }

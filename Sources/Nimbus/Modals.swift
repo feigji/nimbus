@@ -96,10 +96,35 @@ private struct ModalCard<Content: View>: View {
         }
         .padding(22)
         .frame(width: width)
-        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(state.pal.modal))
+        // v0.5.1 透明主题：所有小弹窗用 Liquid Glass（对比页定稿）——
+        // 半透明乳白玻璃 + 真模糊 + 顶部亮面 + 极薄亮边；其余主题保持
+        // pal.modal 不动。背景要整体裁成圆角，否则超薄材质会露出方角。
+        .background(
+            ZStack {
+                if state.theme == .transparent {
+                    Color.clear.background(.ultraThinMaterial)
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .fill(LinearGradient(
+                            colors: [Color.white.opacity(0.46), Color.white.opacity(0.30)],
+                            startPoint: .top, endPoint: .bottom))
+                    LinearGradient(colors: [Color.white.opacity(0.30), Color.white.opacity(0.0)],
+                                   startPoint: .top, endPoint: .center)
+                } else {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous).fill(state.pal.modal)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        )
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-            .strokeBorder(state.pal.stroke, lineWidth: 1))
-        .shadow(color: .black.opacity(0.5), radius: 30, y: 18)
+            .strokeBorder(
+                state.theme == .transparent
+                    ? LinearGradient(
+                        colors: [Color.white.opacity(0.85), Color.white.opacity(0.45), Color.white.opacity(0.30)],
+                        startPoint: .top, endPoint: .bottom)
+                    : LinearGradient(colors: [state.pal.stroke],
+                                     startPoint: .top, endPoint: .bottom),
+                lineWidth: 1))
+        .shadow(color: .black.opacity(state.theme == .transparent ? 0.35 : 0.5), radius: 30, y: 18)
     }
 }
 

@@ -4,85 +4,162 @@ import AppKit
 import Combine
 
 // ---------------------------------------------------------------------------
-// 流媒体播放（一期，v0.5.0）：本地中转 + IINA 播放
+// 流媒体播放（v0.5.1）：本地中转 + IINA 播放
 //
-// 总体做法（见《流媒体播放技术方案》草稿 v1）：不直接把百度直链丢给
-// IINA（单路、没缓存、过期就断），也不挂盘；Nimbus 里起一个只给本机用
-// 的小服务（127.0.0.1 随机端口），IINA 连它，Nimbus 在后面负责取数据：
-// 多路并行取数（复用下载引擎的分块逻辑）+ 磁盘缓存 + 按播放位置预取 +
-// 直链过期自动换链。用户那边什么都不用装，IINA 本来就装了。
+// 总体做法：不直接把百度直链丢给 IINA（单路、没缓存、过期就断），
+// Nimbus 里起一个只给本机用的小服务（127.0.0.1 随机端口），IINA 连它，
+// Nimbus 在后面负责取数据：多路并行取数 + 磁盘缓存 + 按播放位置预取 +
+// 直链过期自动换链。
+//
+// v0.5.0 真机问题（2026-11-30）与 v0.5.1 改法：
+// 1. 拖进度慢（10 秒到几十秒，小拖也慢）：旧版 4MB 一块，等整块下完才
+//    给 IINA，且 worker 还在取旧播放点的预取。改成 1MB 分块 + 拖动时
+//    立即优先取新播放点那块，有 256KB-1MB 就先给 IINA；小范围探头
+//    （文件头/片尾 moov）不再把预取窗口带跑。
+// 2. 开头 10 秒、播着转圈：旧版取数固定 4 路（实测下载 8/12 路明显更
+//    快），预取只有 32MB。改成取数并发跟随下载设置，开头并行取头、
+//    尾、第一块，预取窗口加大到约 64MB。
+// 3. 关了 IINA 窗口还在缓存、占着 2 路名额：旧版只靠手动点“停止”。
+//    改成数本地服务的活跃连接：IINA 关窗断开后 8 秒没人连就自动停播
+//    并释放名额；IINA 整个退出时也全停。
+// 4. 缓存超上限（设置显示 6.70GB，上限 2GB）：旧版是整文件 .bin，
+//    写到片尾那块时稀疏文件逻辑大小直接跳到整片大小，按文件大小
+//    算上限永远算不准。改成分块文件（每块一个文件），上限按实际已
+//    下载字节算；单个文件用滑动窗口，只留播放点附近，远的块先删。
+// 5. 红字提示：文件页不再用红色大字报“正在准备播放”和“播满 2 个”；
+//    播满时 IINA 按钮变灰加悬停提示，不加按钮转圈（点后已有加载弹窗）。
 //
 // 模块：
-// - StreamCache：磁盘缓存（StreamCache/<fs_id>.bin + .json 状态），
-//   默认上限 2GB，满了删最旧的，正在播的不删；启动/开播/手动清理时兜底。
-// - StreamSession（actor）：一个视频一次播放的所有状态——分块队列、
-//   取数 worker（4 并发，保守值：实测 4 并发与 12 并发速度相同，再多
-//   反而慢）、播放点优先 + 向后预取、直链过期重取、缓存文件读写。
+// - StreamCache：磁盘缓存（StreamCache/<fsId>/000123.chunk + <fsId>.json
+//   元数据），上限按实际下载字节算；旧版 <fsId>.bin 单文件缓存首次遇到
+//   即删（只是缓存，可安全丢弃）。
+// - StreamSession（actor）：一次播放的所有状态——分块队列、取数 worker
+//   （并发跟随下载设置）、播放点优先 + 向后预取、直链过期重取、缓存读写。
 // - StreamServer：NWListener 只绑 127.0.0.1；实现 HTTP GET/HEAD +
-//   Range（206/200/416），按 1MB 切片边等边发，内存只留几 MB 缓冲。
+//   Range（206/200/416），按 1MB 切片边等边发；数活跃连接供自动停播用。
 // - StreamPlaybackManager（@MainActor）：AppState 持有，全 App 唯一；
-//   管服务起停、会话列表（传输页“正在播放”用）、打开 IINA。
+//   管服务起停、会话列表（传输页“正在播放”用）、打开 IINA、自动停播。
 //
 // 约束：纯 Swift + 系统框架，不引第三方；macOS 13 可用 API；
 // 数据只写 ~/Library/Application Support/Nimbus/StreamCache/；
 // token 只拼串、不进日志；服务随 Nimbus 退出而停。
 // ---------------------------------------------------------------------------
 
-// MARK: - 磁盘缓存
+// MARK: - 磁盘缓存（分块文件：每块一个文件，没有整文件预分配）
 
 enum StreamCache {
-    /// 播放分块大小：与下载大文件分片一致（4MB）。
-    static let chunkSize = 4 * 1024 * 1024
+    /// 播放分块大小：1MB——拖进度只等 1MB 就能出声画，不用等 4MB 整块。
+    static let chunkSize = 1 * 1024 * 1024
     /// 默认缓存上限 2GB（设置里可改 1/2/4GB）。
     static let maxBytesDefault: UInt64 = 2 * 1024 * 1024 * 1024
 
     static func dir() -> URL { LocalStore.streamCacheDir() }
 
-    static func cacheFileURL(fsId: Int64) -> URL {
-        dir().appendingPathComponent("\(fsId).bin")
+    /// 某文件的分块目录：StreamCache/<fsId>/。
+    static func chunkDir(fsId: Int64) -> URL {
+        dir().appendingPathComponent("\(fsId)", isDirectory: true)
     }
 
-    static func stateFileURL(fsId: Int64) -> URL {
+    static func chunkFileURL(fsId: Int64, index: Int) -> URL {
+        chunkDir(fsId: fsId)
+            .appendingPathComponent(String(format: "%06d.chunk", index))
+    }
+
+    /// 元数据：StreamCache/<fsId>.json（只记 fsId/总大小/分块大小；
+    /// 哪些块已下好以 chunk 文件存在为准，不另存索引）。
+    static func metaFileURL(fsId: Int64) -> URL {
         dir().appendingPathComponent("\(fsId).json")
     }
 
-    struct StateFile: Codable {
+    /// v0.5.0 旧版单文件缓存：StreamCache/<fsId>.bin（稀疏文件，逻辑大小
+    /// 会跳到整片大小，上限算不准；v0.5.1 不再用，首次遇到即删）。
+    static func legacyBinURL(fsId: Int64) -> URL {
+        dir().appendingPathComponent("\(fsId).bin")
+    }
+
+    struct MetaFile: Codable {
         var fsId: Int64
         var totalBytes: UInt64
         var chunkSize: Int
-        var completed: [Int]
     }
 
-    /// 读缓存状态：fsId / 大小 / 分块对不上就视为无缓存（从头取）。
-    static func loadState(fsId: Int64, totalBytes: UInt64) -> Set<Int>? {
-        guard let data = try? Data(contentsOf: stateFileURL(fsId: fsId)),
-              let state = try? JSONDecoder().decode(StateFile.self, from: data),
-              state.fsId == fsId, state.totalBytes == totalBytes,
-              state.chunkSize == chunkSize else { return nil }
-        return Set(state.completed)
+    /// 读元数据：fsId / 大小 / 分块对不上就视为无缓存（从头取）。
+    static func loadMeta(fsId: Int64, totalBytes: UInt64) -> MetaFile? {
+        guard let data = try? Data(contentsOf: metaFileURL(fsId: fsId)),
+              let meta = try? JSONDecoder().decode(MetaFile.self, from: data),
+              meta.fsId == fsId, meta.totalBytes == totalBytes,
+              meta.chunkSize == chunkSize else { return nil }
+        return meta
     }
 
-    static func saveState(fsId: Int64, totalBytes: UInt64, completed: Set<Int>) {
+    static func saveMeta(fsId: Int64, totalBytes: UInt64) {
         try? FileManager.default.createDirectory(
             at: dir(), withIntermediateDirectories: true)
-        let state = StateFile(fsId: fsId, totalBytes: totalBytes,
-                              chunkSize: chunkSize, completed: completed.sorted())
-        guard let data = try? JSONEncoder().encode(state) else { return }
-        try? data.write(to: stateFileURL(fsId: fsId), options: [.atomic])
+        let meta = MetaFile(fsId: fsId, totalBytes: totalBytes, chunkSize: chunkSize)
+        guard let data = try? JSONEncoder().encode(meta) else { return }
+        try? data.write(to: metaFileURL(fsId: fsId), options: [.atomic])
+    }
+
+    /// 已下载的块索引：扫分块目录，chunk 文件存在即完成。
+    static func completedChunks(fsId: Int64, count: Int) -> Set<Int> {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: chunkDir(fsId: fsId), includingPropertiesForKeys: nil) else { return [] }
+        var out: Set<Int> = []
+        for e in entries where e.pathExtension == "chunk" {
+            let stem = e.deletingPathExtension().lastPathComponent
+            if let idx = Int(stem), idx >= 0, idx < count { out.insert(idx) }
+        }
+        return out
+    }
+
+    /// 某文件实际已下载字节（chunk 文件大小合计；最后块按实际大小）。
+    /// 不再按 .bin 逻辑大小算——稀疏文件写到片尾那块时逻辑大小会跳到整片。
+    static func downloadedBytes(fsId: Int64) -> UInt64 {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: chunkDir(fsId: fsId), includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
+        var total: UInt64 = 0
+        for e in entries where e.pathExtension == "chunk" {
+            if let size = (try? e.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+               size >= 0 { total += UInt64(size) }
+        }
+        return total
+    }
+
+    static func writeChunk(fsId: Int64, index: Int, data: Data) {
+        let d = chunkDir(fsId: fsId)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        try? data.write(to: chunkFileURL(fsId: fsId, index: index), options: [.atomic])
+    }
+
+    static func readChunk(fsId: Int64, index: Int) -> Data? {
+        try? Data(contentsOf: chunkFileURL(fsId: fsId, index: index))
+    }
+
+    static func deleteChunk(fsId: Int64, index: Int) {
+        try? FileManager.default.removeItem(at: chunkFileURL(fsId: fsId, index: index))
     }
 
     static func delete(fsId: Int64) {
-        try? FileManager.default.removeItem(at: cacheFileURL(fsId: fsId))
-        try? FileManager.default.removeItem(at: stateFileURL(fsId: fsId))
+        let fm = FileManager.default
+        try? fm.removeItem(at: chunkDir(fsId: fsId))
+        try? fm.removeItem(at: metaFileURL(fsId: fsId))
+        try? fm.removeItem(at: legacyBinURL(fsId: fsId))
     }
 
     /// 删全部缓存（except 里的 fsId 正在播，不删）。
     static func clearAll(except: Set<Int64> = []) {
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(
-            at: dir(), includingPropertiesForKeys: nil) else { return }
+            at: dir(), includingPropertiesForKeys: [.isDirectoryKey]) else { return }
         for e in entries {
-            if e.pathExtension == "bin" || e.pathExtension == "json" {
+            let isDir = (try? e.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+            if isDir {
+                let id = Int64(e.lastPathComponent) ?? 0
+                if except.contains(id) { continue }
+                try? fm.removeItem(at: e)
+            } else if e.pathExtension == "json" || e.pathExtension == "bin" {
                 let id = Int64(e.deletingPathExtension().lastPathComponent) ?? 0
                 if except.contains(id) { continue }
                 try? fm.removeItem(at: e)
@@ -90,35 +167,67 @@ enum StreamCache {
         }
     }
 
-    /// 缓存总大小（.bin 文件合计）。
+    /// 缓存总大小（分块文件合计 = 实际已下载字节；设置页“播放缓存”显示用）。
     static func totalSize() -> UInt64 {
         LocalStore.streamCacheSize()
     }
 
-    /// 兜底清理：.bin 合计超过上限时，按修改时间从旧到新删，直到不超；
-    /// except 里的 fsId（正在播）永远不删。启动、开播、每次写块后都调，
-    /// 目录一般只有几个文件，开销可忽略。
-    static func enforceCap(limit: UInt64, except: Set<Int64> = []) {
+    /// 各缓存文件的实际下载字节 + 修改时间（上限清理用）。
+    static func inventory() -> [(fsId: Int64, bytes: UInt64, mtime: Date)] {
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(
-            at: dir(), includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey]) else { return }
-        var bins: [(url: URL, fsId: Int64, size: UInt64, mtime: Date)] = []
-        var total: UInt64 = 0
-        for e in entries where e.pathExtension == "bin" {
-            guard let values = try? e.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
-                  let size = values.fileSize, size >= 0 else { continue }
-            let id = Int64(e.deletingPathExtension().lastPathComponent) ?? 0
-            bins.append((e, id, UInt64(size), values.contentModificationDate ?? .distantPast))
-            total += UInt64(size)
+            at: dir(), includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey]) else { return [] }
+        var out: [(Int64, UInt64, Date)] = []
+        var seen = Set<Int64>()
+        for e in entries {
+            let values = try? e.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey])
+            let mtime = values?.contentModificationDate ?? .distantPast
+            if values?.isDirectory == true {
+                let id = Int64(e.lastPathComponent) ?? 0
+                guard id != 0, !seen.contains(id) else { continue }
+                seen.insert(id)
+                out.append((id, downloadedBytes(fsId: id), mtime))
+            } else if e.pathExtension == "bin" {
+                // 旧版单文件缓存：没有分块记录，保守按逻辑大小算，
+                // 反正它是最旧的，超上限时最先被删。
+                let id = Int64(e.deletingPathExtension().lastPathComponent) ?? 0
+                guard id != 0, !seen.contains(id) else { continue }
+                seen.insert(id)
+                let size = (try? e.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+                out.append((id, UInt64(max(size, 0)), mtime))
+            }
         }
+        return out
+    }
+
+    /// 兜底清理：实际下载字节合计超过上限时，按修改时间从旧到新删，
+    /// 直到不超；except 里的 fsId（正在播）永远不删。
+    /// 启动、开播、每次写块后都调，目录一般只有几个文件，开销可忽略。
+    static func enforceCap(limit: UInt64, except: Set<Int64> = []) {
+        var items = inventory()
+        var total = items.reduce(0) { $0 + $1.bytes }
         guard total > limit else { return }
-        bins.sort { $0.mtime < $1.mtime }
-        for b in bins {
+        items.sort { $0.mtime < $1.mtime }
+        for item in items {
             if total <= limit { break }
-            if except.contains(b.fsId) { continue }
-            try? fm.removeItem(at: b.url)
-            try? fm.removeItem(at: stateFileURL(fsId: b.fsId))
-            total = total > b.size ? total - b.size : 0
+            if except.contains(item.fsId) { continue }
+            delete(fsId: item.fsId)
+            total = total > item.bytes ? total - item.bytes : 0
+        }
+    }
+
+    /// 删旧版 v0.5.0 单文件缓存（没有对应分块目录的 .bin）：只是缓存，
+    /// 可安全丢弃；启动时调一次，之后不再有旧格式文件。
+    static func deleteLegacyCaches() {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: dir(), includingPropertiesForKeys: nil) else { return }
+        for e in entries where e.pathExtension == "bin" {
+            let id = Int64(e.deletingPathExtension().lastPathComponent) ?? 0
+            if !fm.fileExists(atPath: chunkDir(fsId: id).path) {
+                try? fm.removeItem(at: e)
+                try? fm.removeItem(at: metaFileURL(fsId: id))
+            }
         }
     }
 }
@@ -136,6 +245,9 @@ actor StreamSession {
     let ranges: [Range<UInt64>]
     let token: String
     let capBytes: UInt64
+    /// 取数并发：跟随下载设置（AppState.downloadParallelism），不再固定 4；
+    /// 实测下载 8/12 路比 4 路快得多，流媒体固定 4 路是偏低了。
+    let parallelism: Int
 
     private var dlink: String
     private var completed: Set<Int>
@@ -146,28 +258,28 @@ actor StreamSession {
     private var stopped = false
     private var consecutiveFailures = 0
     private var workers: [Task<Void, Never>] = []
-    private var handle: FileHandle?
     private let session: URLSession
     private let linkFetcher: @Sendable (Int64) async throws -> String
     private let tokenReader: @Sendable () -> String?
 
-    /// 取数并发：保守值 4（实测 4 与 12 速度相同，再多反而慢）。
-    static let parallelism = 4
-    /// 播放点向后预取窗口：8 块 × 4MB ≈ 32MB。
-    static let prefetchChunks = 8
+    /// 播放点向后预取窗口：64 块 × 1MB ≈ 64MB（v0.5.0 是 8 块 × 4MB ≈ 32MB）。
+    static let prefetchChunks = 64
+    /// 播放点往回保留的块数：回拖一点点时直接命中缓存，不用重下。
+    static let keepBehindChunks = 16
     /// 连续取数失败这么多次才判会话失败（中间成功一次即清零，瞬断能恢复）。
     static let maxConsecutiveFailures = 5
     /// 等一块缓存的最长等待（IINA 播到没下好的位置时等一会儿再断）。
     static let waitTimeout: TimeInterval = streamWaitTimeout
 
     init(fsId: Int64, name: String, totalBytes: UInt64, dlink: String,
-         capBytes: UInt64, session: URLSession,
+         capBytes: UInt64, parallelism: Int, session: URLSession,
          linkFetcher: @Sendable @escaping (Int64) async throws -> String,
          tokenReader: @Sendable @escaping () -> String?) {
         self.fsId = fsId
         self.name = name
         self.totalBytes = totalBytes
         self.chunkSize = StreamCache.chunkSize
+        self.parallelism = max(1, parallelism)
         // 先算局部变量：下面的 filter 闭包用它，不碰 self.ranges——
         // init 末尾 completed 还没赋值时，闭包里引用属性会抓 self，编译不过。
         let computedRanges = DownloadTask.chunkRanges(totalBytes: totalBytes, chunkSize: StreamCache.chunkSize)
@@ -178,22 +290,15 @@ actor StreamSession {
         self.session = session
         self.linkFetcher = linkFetcher
         self.tokenReader = tokenReader
+        // 元数据对不上（旧版 4MB 分块 / 换过文件）即旧缓存作废：分块文件
+        // 只是缓存，直接删了重下；不删的话新 1MB 块会和旧数据混在一起。
+        if StreamCache.loadMeta(fsId: fsId, totalBytes: totalBytes) == nil {
+            StreamCache.delete(fsId: fsId)
+        }
         let fm = FileManager.default
-        try? fm.createDirectory(at: StreamCache.dir(), withIntermediateDirectories: true)
-        let url = StreamCache.cacheFileURL(fsId: fsId)
-        if !fm.fileExists(atPath: url.path) {
-            fm.createFile(atPath: url.path, contents: nil)
-        }
-        self.handle = try? FileHandle(forUpdating: url)
-        var done = StreamCache.loadState(fsId: fsId, totalBytes: totalBytes) ?? []
-        // 状态文件若被外部改坏过，索引可能越界：先筛掉非法索引；
-        // 缓存文件若被外部截短过，已完成集合里超出文件实际大小的块不可信，去掉。
-        done = done.filter { $0 >= 0 && $0 < computedRanges.count }
-        if let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? NSNumber {
-            let sz = size.uint64Value
-            done = done.filter { computedRanges[$0].upperBound <= sz }
-        }
-        self.completed = done
+        try? fm.createDirectory(at: StreamCache.chunkDir(fsId: fsId), withIntermediateDirectories: true)
+        StreamCache.saveMeta(fsId: fsId, totalBytes: totalBytes)
+        self.completed = StreamCache.completedChunks(fsId: fsId, count: computedRanges.count)
     }
 
     func streamURL(port: UInt16) -> URL {
@@ -207,17 +312,19 @@ actor StreamSession {
 
     func start() {
         guard workers.isEmpty, !stopped, !ranges.isEmpty else { return }
-        for _ in 0..<Self.parallelism {
+        for _ in 0..<parallelism {
             workers.append(Task { await self.runWorker() })
         }
+        // 开头 + 片尾 moov 并行先取：IINA 打开时先探头尾，头尾到手第一帧才快；
+        // 片尾那块只 1MB，不会像旧版那样把缓存文件逻辑大小撑到整片。
+        Task { await self.fetchPriority(0) }
+        if ranges.count > 1 { Task { await self.fetchPriority(ranges.count - 1) } }
     }
 
     func stop() {
         stopped = true
         workers.forEach { $0.cancel() }
         workers = []
-        try? handle?.close()
-        handle = nil
         persistState()
     }
 
@@ -227,6 +334,20 @@ actor StreamSession {
 
     func cachedBytes() -> UInt64 {
         completed.reduce(0) { $0 + UInt64(ranges[$1].upperBound - ranges[$1].lowerBound) }
+    }
+
+    /// 立即优先取某块（拖进度 / 首帧走这里，不等 worker 队列）：
+    /// 已完成或已有 worker 在取时直接返回；否则自己取。
+    /// serve() 在等数据前先调它，拖动的新位置不用排队等旧预取。
+    func ensureChunk(_ idx: Int) async {
+        guard !stopped, !failed, idx >= 0, idx < ranges.count else { return }
+        guard !completed.contains(idx), !claimed.contains(idx) else { return }
+        claimed.insert(idx)
+        await fetchChunk(idx)
+    }
+
+    private func fetchPriority(_ idx: Int) async {
+        await ensureChunk(idx)
     }
 
     /// 等指定字节区间全部进缓存（超时/失败/停止返回 false）。
@@ -241,13 +362,27 @@ actor StreamSession {
         }
     }
 
-    /// 从缓存文件读一片（调用方保证已 waitForRange 通过；actor 内串行 seek+读）。
+    /// 从缓存读一片（调用方保证已 waitForRange 通过）：
+    /// 1MB 切片最多跨两块，从对应的 chunk 文件里拼出来。
     func readSlice(offset: UInt64, length: Int) -> Data? {
-        guard let handle else { return nil }
-        do {
-            try handle.seek(toOffset: offset)
-            return try handle.read(upToCount: length)
-        } catch { return nil }
+        guard length > 0, offset < totalBytes else { return nil }
+        var out = Data()
+        out.reserveCapacity(length)
+        var remaining = length
+        var pos = offset
+        while remaining > 0 && pos < totalBytes {
+            let idx = Int(pos / UInt64(chunkSize))
+            guard completed.contains(idx),
+                  let chunk = StreamCache.readChunk(fsId: fsId, index: idx) else { return nil }
+            let chunkStart = UInt64(idx * chunkSize)
+            let inChunk = Int(pos - chunkStart)
+            guard inChunk < chunk.count else { return nil }
+            let take = min(remaining, chunk.count - inChunk)
+            out.append(chunk[inChunk..<(inChunk + take)])
+            pos += UInt64(take)
+            remaining -= take
+        }
+        return out.count == length ? out : nil
     }
 
     // -- 内部：取数 worker --
@@ -279,11 +414,14 @@ actor StreamSession {
     }
 
     private func fetchChunk(_ idx: Int) async {
+        // 调用方（claimNext / ensureChunk）已把 idx 记进 claimed；
+        // 这里 defer 保证任何出口都释放领走标记，不再每个分支手写。
+        defer { claimed.remove(idx) }
         let range = ranges[idx]
         let expected = Int(range.upperBound - range.lowerBound)
         var lastError: Error?
         for attempt in 0..<3 {
-            if Task.isCancelled { claimed.remove(idx); return }
+            if Task.isCancelled { return }
             if attempt > 0 {
                 // 先换链（重新调 filemetas）再试：直链过期 403 走这里恢复。
                 if let fresh = try? await linkFetcher(fsId) { dlink = fresh }
@@ -308,23 +446,26 @@ actor StreamSession {
                 guard data.count == expected else {
                     throw Fail("取数长度不符（收到 \(data.count) 字节，期望 \(expected) 字节）")
                 }
-                try writeChunk(idx, data: data)
+                StreamCache.writeChunk(fsId: fsId, index: idx, data: data)
                 completed.insert(idx)
-                claimed.remove(idx)
                 consecutiveFailures = 0
                 persistState()
-                StreamCache.enforceCap(limit: capBytes, except: [fsId])
+                evictFarChunksIfNeeded()
+                // 跨文件上限不用每块都扫全盘（块文件多了是 O(n²)）：
+                // 每 64 块查一次，超的那 64MB 以内下次查到就清；启动、
+                // 开播、手动清理时 enforceCap 本来就会再兜底。
+                if completed.count % 64 == 0 {
+                    StreamCache.enforceCap(limit: capBytes, except: [fsId])
+                }
                 return
             } catch is CancellationError {
-                claimed.remove(idx)
                 return
             } catch {
                 lastError = error
-                if Task.isCancelled { claimed.remove(idx); return }
+                if Task.isCancelled { return }
                 continue
             }
         }
-        claimed.remove(idx)
         consecutiveFailures += 1
         if consecutiveFailures >= Self.maxConsecutiveFailures {
             failed = true
@@ -332,14 +473,39 @@ actor StreamSession {
         }
     }
 
-    private func writeChunk(_ idx: Int, data: Data) throws {
-        guard let handle else { throw Fail("缓存文件未打开") }
-        try handle.seek(toOffset: ranges[idx].lowerBound)
-        handle.write(data)
+    /// 滑动窗口上限：单个文件已下载字节超上限时，删离播放点最远的块，
+    /// 只留播放点附近（往回 16 块 + 往前预取窗口）；当前窗口永远不删。
+    /// 分块文件的好处：删块就是删一个小文件，不用重建整文件。
+    private func evictFarChunksIfNeeded() {
+        let budget = Int(capBytes / UInt64(chunkSize))
+        guard budget > 0, completed.count > budget else { return }
+        let pc = Int(playhead / UInt64(chunkSize))
+        let keepLo = max(0, pc - Self.keepBehindChunks)
+        let keepHi = min(ranges.count, pc + Self.prefetchChunks)
+        var remaining = completed.count - budget
+        // 先删窗口外的（离播放点最远的先删）。
+        let outside = completed.filter { $0 < keepLo || $0 >= keepHi }
+            .sorted { abs($0 - pc) > abs($1 - pc) }
+        for idx in outside where remaining > 0 {
+            completed.remove(idx)
+            StreamCache.deleteChunk(fsId: fsId, index: idx)
+            remaining -= 1
+        }
+        // 窗口本身还超预算时（上限设得很小），再删窗口内最远的。
+        if remaining > 0 {
+            let inside = completed.filter { $0 >= keepLo && $0 < keepHi }
+                .sorted { abs($0 - pc) > abs($1 - pc) }
+            for idx in inside where remaining > 0 {
+                completed.remove(idx)
+                StreamCache.deleteChunk(fsId: fsId, index: idx)
+                remaining -= 1
+            }
+        }
+        persistState()
     }
 
     private func persistState() {
-        StreamCache.saveState(fsId: fsId, totalBytes: totalBytes, completed: completed)
+        StreamCache.saveMeta(fsId: fsId, totalBytes: totalBytes)
     }
 
     private func isCovered(_ range: Range<UInt64>) -> Bool {
@@ -382,12 +548,38 @@ private final class ResumeBox: @unchecked Sendable {
 /// 只给本机 IINA 用的小服务：NWListener 随机空闲端口；实现 GET/HEAD +
 /// Range（206/200/416）；按 1MB 切片边等边发，内存只留几 MB 缓冲。
 /// 连接回调都在内部串行队列上跑；取数/读缓存走 StreamSession actor。
+/// 另数活跃连接：关 IINA 窗口后连接断开，管理器据此自动停播。
 final class StreamServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "nimbus.streamserver")
     private var listener: NWListener?
     private var sessions: [String: StreamSession] = [:]
     private(set) var port: UInt16 = 0
     private var running = false
+
+    /// 每个会话 token 当前正在传数据的 GET 连接数（HEAD 不算）。
+    private let clientLock = NSLock()
+    private var activeClients: [String: Int] = [:]
+
+    /// 某会话当前活跃连接数（管理器每秒轮询，供自动停播判断）。
+    func clientCount(token: String) -> Int {
+        clientLock.lock()
+        defer { clientLock.unlock() }
+        return activeClients[token] ?? 0
+    }
+
+    private func noteClientConnected(token: String) {
+        clientLock.lock()
+        activeClients[token, default: 0] += 1
+        clientLock.unlock()
+    }
+
+    private func noteClientDisconnected(token: String) {
+        clientLock.lock()
+        if let n = activeClients[token] {
+            if n <= 1 { activeClients[token] = nil } else { activeClients[token] = n - 1 }
+        }
+        clientLock.unlock()
+    }
 
     /// 启动监听（已在跑时直接返回当前端口）；失败抛错。
     /// resumed 用盒子装（不用捕获的 var）：stateUpdateHandler 在 listener
@@ -529,7 +721,7 @@ final class StreamServer: @unchecked Sendable {
             sendSimple(conn, status: "404 Not Found", body: "Not Found")
             return
         }
-        serve(conn, session: session, method: method, headers: headers)
+        serve(conn, session: session, token: token, method: method, headers: headers)
     }
 
     /// 解析 Range：只认 bytes=a-b / bytes=a- / bytes=-N；total 为 0 时无效。
@@ -572,7 +764,7 @@ final class StreamServer: @unchecked Sendable {
     }
 
     private func serve(_ conn: NWConnection, session: StreamSession,
-                       method: String, headers: [String: String]) {
+                       token: String, method: String, headers: [String: String]) {
         guard method == "GET" || method == "HEAD" else {
             sendSimple(conn, status: "405 Method Not Allowed", body: "Method Not Allowed")
             return
@@ -583,6 +775,10 @@ final class StreamServer: @unchecked Sendable {
             var start: UInt64 = 0
             var end: UInt64 = total == 0 ? 0 : total - 1
             var status = "200 OK"
+            // 后缀请求（bytes=-N）一定是探片尾 moov；小范围请求一般是
+            // 探文件头——两者都不移动播放点，否则预取窗口会被探头带跑，
+            // 真正要播的位置反而排队等。
+            let isSuffix = (headers["range"] ?? "").hasPrefix("bytes=-")
             if let rangeValue = headers["range"] {
                 guard let parsed = Self.parseRange(rangeValue, total: total) else {
                     // Range 不合法或越界：416（带 */total，播放器会重发合法请求）。
@@ -601,9 +797,12 @@ final class StreamServer: @unchecked Sendable {
                 conn.cancel()
                 return
             }
-            // 播放点变化（拖进度）即更新，取数优先跟上新位置。
-            await session.updatePlayhead(start)
             let length = end - start + 1
+            let isProbe = isSuffix || length < 1_048_576
+            // 只有真正的播放请求才移动播放点（拖进度即更新，取数优先跟上新位置）。
+            if !isProbe {
+                await session.updatePlayhead(start)
+            }
             var headerText = "HTTP/1.1 \(status)\r\n"
             headerText += "Content-Type: \(Self.mime(for: name))\r\n"
             headerText += "Accept-Ranges: bytes\r\n"
@@ -614,10 +813,19 @@ final class StreamServer: @unchecked Sendable {
             headerText += "Connection: close\r\n\r\n"
             guard await sendText(conn, headerText) else { conn.cancel(); return }
             if method == "HEAD" { conn.cancel(); return }
+            // 拖进度 / 首帧不等 worker 队列：先把请求的第一块优先取下来，
+            // 再进循环等后面的片；已完成或已有 worker 在取时直接返回。
+            await session.ensureChunk(Int(start / UInt64(StreamCache.chunkSize)))
+            // 记活跃连接：defer 保证任何出口都减回来；连接断了计数归零，
+            // 管理器每秒轮询到就开始算 8 秒宽限，超时自动停播。
+            noteClientConnected(token: token)
+            defer { noteClientDisconnected(token: token) }
             // 按 1MB 切片边等边发：等一片、发一片，内存只留一片。
             var offset = start
             while offset <= end {
                 if Task.isCancelled { conn.cancel(); return }
+                if case .cancelled = conn.state { conn.cancel(); return }
+                if case .failed = conn.state { conn.cancel(); return }
                 let sliceLen = Int(min(1_048_576, end - offset + 1))
                 let ok = await session.waitForRange(
                     offset..<(offset + UInt64(sliceLen)), timeout: StreamSession.waitTimeout)
@@ -673,16 +881,26 @@ final class StreamPlaybackManager: ObservableObject {
 
     static let maxConcurrentStreams = 2
     static let iinaBundleId = "com.colliderli.iina"
+    /// IINA 窗口关掉、连接断开后，没人连满这么久就自动停播（秒）。
+    /// 8 秒：IINA 拖进度重连、首帧慢连都有余量；又不至于一直占着名额。
+    static let autoStopGraceSeconds: TimeInterval = 8
 
     @Published private(set) var playing: [PlayingInfo] = []
 
     /// 播放缓存上限（AppState 从设置同步过来；会话创建时快照进会话）。
     var cacheCapBytes: UInt64 = StreamCache.maxBytesDefault
+    /// 流媒体取数并发（AppState 从下载设置同步过来；会话创建时快照进会话）。
+    var streamParallelism: Int = 4
 
     private var sessions: [String: StreamSession] = [:]
     private var urls: [String: URL] = [:]
     private var server: StreamServer?
     private var progressTasks: [String: Task<Void, Never>] = [:]
+    /// 至少连上过一次本地服务的会话（首帧慢时 IINA 可能几秒后才连，
+    /// 没连上过之前不算“断开”，不启动自动停播倒计时）。
+    private var seenClient: Set<String> = []
+    /// 某会话最后一次“没人连”的开始时刻（自动停播 8 秒宽限用）。
+    private var noClientSince: [String: Date] = [:]
     private let urlSession: URLSession
 
     init() {
@@ -692,6 +910,16 @@ final class StreamPlaybackManager: ObservableObject {
         cfg.timeoutIntervalForRequest = 300
         cfg.timeoutIntervalForResource = 0
         self.urlSession = URLSession(configuration: cfg)
+        // IINA 整个退出时全停（只关窗口走连接断开那条路，这里是另一条）：
+        // 通知在主队列回调，里面只建一个 @MainActor Task，不直接碰 self。
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification,
+            object: nil, queue: .main
+        ) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.bundleIdentifier == Self.iinaBundleId else { return }
+            Task { @MainActor [weak self] in self?.stopAll() }
+        }
     }
 
     var isIINAInstalled: Bool {
@@ -717,7 +945,7 @@ final class StreamPlaybackManager: ObservableObject {
         guard port != 0 else { throw Fail("本地播放服务启动失败") }
         let session = StreamSession(
             fsId: fsId, name: entry.name, totalBytes: entry.size, dlink: rawDlink,
-            capBytes: cacheCapBytes, session: urlSession,
+            capBytes: cacheCapBytes, parallelism: streamParallelism, session: urlSession,
             linkFetcher: { fsId in try await TransferEngine.defaultLinkFetcher(fsId: fsId) },
             tokenReader: { TransferEngine.defaultTokenReader() })
         let token = await session.token
@@ -729,7 +957,8 @@ final class StreamPlaybackManager: ObservableObject {
                                    totalBytes: entry.size))
         await session.start()
         openInIINA(url: url)
-        // 每秒刷新一次缓存进度与失败态（传输页“正在播放”用）。
+        // 每秒刷新一次缓存进度与失败态（传输页“正在播放”用），
+        // 顺带做自动停播判断：连上过、之后 8 秒一直没人连就停掉。
         progressTasks[token] = Task { [weak self] in
             while let self, !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -741,6 +970,20 @@ final class StreamPlaybackManager: ObservableObject {
                     self.playing[i].cachedBytes = cached
                     self.playing[i].failed = failed
                     self.playing[i].errorMessage = msg
+                }
+                let clients = self.server?.clientCount(token: token) ?? 0
+                if clients > 0 {
+                    self.seenClient.insert(token)
+                    self.noClientSince[token] = nil
+                } else if self.seenClient.contains(token) {
+                    if let since = self.noClientSince[token] {
+                        if Date().timeIntervalSince(since) > Self.autoStopGraceSeconds {
+                            self.stop(id: token)
+                            return
+                        }
+                    } else {
+                        self.noClientSince[token] = Date()
+                    }
                 }
             }
         }
@@ -757,6 +1000,8 @@ final class StreamPlaybackManager: ObservableObject {
     func stop(id: String) {
         progressTasks[id]?.cancel()
         progressTasks[id] = nil
+        seenClient.remove(id)
+        noClientSince[id] = nil
         if let session = sessions[id] {
             Task { await session.stop() }
         }

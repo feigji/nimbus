@@ -216,6 +216,7 @@ final class AppState: ObservableObject {
             self?.objectWillChange.send()
         }.store(in: &cancellables)
         streamPlayer.cacheCapBytes = streamCacheCapBytes
+        streamPlayer.streamParallelism = downloadParallelism
         // 上传引擎同理：任务变化转发给 AppState，传输页 / 性能页随之刷新。
         uploadEngine.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -244,8 +245,10 @@ final class AppState: ObservableObject {
         hasToken = LocalStore.loadToken() != nil
         fCur = hasToken ? "/" : BDPAN_ZONE
         LocalStore.ensureDataDirs()
-        // 启动时兜底清一次播放缓存：超上限的旧缓存文件删掉（正在播的没有，
+        // 启动时兜底清一次播放缓存：先删旧版 v0.5.0 单文件缓存（.bin，
+        // 只是缓存），再按实际下载字节清超上限的旧缓存文件（正在播的没有，
         // 启动时不可能有正在播的会话）。
+        StreamCache.deleteLegacyCaches()
         StreamCache.enforceCap(limit: streamCacheCapBytes, except: [])
         dataSize = LocalStore.dataSize()
         startPerfSampler()
@@ -1078,22 +1081,26 @@ final class AppState: ObservableObject {
             streamPlayer.reopen(fsId: fsId)
             return
         }
+        // 播满 2 个时不再用红色大字报：IINA 按钮本身已变灰（悬停有提示），
+        // 这里直接返回；"正在准备播放"也不写红字——点后已有加载弹窗，
+        // 真失败时 catch 里的错误提示才写红字（播满的竞态除外，同样静默）。
         if streamPlayer.playing.count >= StreamPlaybackManager.maxConcurrentStreams {
-            fMsg = "同时最多播 2 个视频，请先停掉一个。"
             return
         }
         guard streamPlayer.isIINAInstalled else {
             fMsg = "请先安装 IINA 播放器。"
             return
         }
-        fMsg = "正在准备播放…"
         Task { [weak self] in
             guard let self else { return }
             do {
                 try await self.streamPlayer.play(entry: entry)
                 self.fMsg = ""
             } catch {
-                self.fMsg = "播放失败：\(errString(error))"
+                let msg = errString(error)
+                if !msg.contains("同时最多播") {
+                    self.fMsg = "播放失败：\(msg)"
+                }
             }
         }
     }

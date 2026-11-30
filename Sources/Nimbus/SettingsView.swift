@@ -62,6 +62,9 @@ struct SettingsView: View {
             get: { opts.firstIndex(of: state.downloadParallelism) ?? 1 },
             set: { i in
                 state.downloadParallelism = opts[i]
+                // 流媒体播放也跟着用这组并发（v0.5.1：实测 12 并发最快，
+                // 原来写死 4 并发拖慢了首帧和拖动）。
+                state.streamPlayer.streamParallelism = opts[i]
                 state.saveSettings()
             }
         )
@@ -140,7 +143,7 @@ struct SettingsView: View {
                         SegControl(labels: ["4 MB", "8 MB", "16 MB", "32 MB"], selection: chunkSizeSel)
                     }
                     Divider().opacity(0.4)
-                    settingRow(title: "下载并发", desc: "默认 4（实测：并发再多速度反而下降）") {
+                    settingRow(title: "下载并发", desc: "默认 4（实测 12 并发 + 8MB 块最快；流媒体播放也用这组并发）") {
                         SegControl(labels: ["2", "4", "8", "12", "16"], selection: downloadParallelismSel)
                     }
                     Divider().opacity(0.4)
