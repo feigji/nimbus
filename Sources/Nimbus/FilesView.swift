@@ -305,14 +305,11 @@ struct GlassActionBar: View {
             gbDivider
             gbButton("下载", "arrow.down") { state.downloadSelected() }
             gbShareButton()
-            // 用 IINA 播放：只在单选一个视频文件时出现；已播满 2 个时变灰，
-            // 悬停提示（不再用文件页红色大字报）；已在播的那个仍可点（重开）。
+            // 用 IINA 播放：只在单选一个视频文件时出现。v0.5.2 单视频：
+            // 开新视频自动关旧的，不再有“播满”变灰，按钮一直可点。
             if single, let e = state.selectedEntry(),
                classify(name: e.name, category: e.category, isDir: false) == 1 {
-                let iinaFull = state.streamPlayer.playing.count >= StreamPlaybackManager.maxConcurrentStreams
-                    && !state.streamPlayer.isPlaying(fsId: Int64(e.fsid) ?? 0)
-                gbButton("IINA", "play.fill", enabled: !iinaFull,
-                         help: iinaFull ? "已在播 2 个视频，请先停掉一个。" : "") {
+                gbButton("IINA", "play.fill") {
                     state.playInIINA(entry: e)
                 }
             }
@@ -507,13 +504,10 @@ struct RowContextMenu: View {
         // 真正的 SF Symbol Label（原生菜单画不出自定义 Path 图标，
         // 分享图标就是这么空掉的），所以这里用 play.fill，不用自画图标。
         if classify(name: entry.name, category: entry.category, isDir: entry.isDir) == 1 {
-            // 已播满 2 个时菜单项变灰（操作条同款规则；已在播的那个仍可点重开）。
-            let iinaFull = state.streamPlayer.playing.count >= StreamPlaybackManager.maxConcurrentStreams
-                && !state.streamPlayer.isPlaying(fsId: Int64(entry.fsid) ?? 0)
+            // v0.5.2 单视频：开新视频自动关旧的，菜单项不再变灰。
             Button { selectThen { state.playInIINA(entry: entry) } } label: {
                 Label("IINA", systemImage: "play.fill")
             }
-            .disabled(iinaFull)
         }
         Button { selectThen { state.openPickerForMove() } } label: {
             Label("移动", systemImage: "arrow.up.arrow.down")

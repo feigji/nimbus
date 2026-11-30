@@ -14,8 +14,13 @@ struct ModalsOverlay: View {
     var body: some View {
         ZStack {
             if anyOpen {
-                Color(red: 5 / 255, green: 4 / 255, blue: 10 / 255)
-                    .opacity(0.55)
+                // v0.5.2：遮罩不再是深色压暗——iPad 风格是周围模糊、弹窗
+                // 本身透明玻璃。ultraThinMaterial 把后面整个模糊掉，
+                // 再加一丝淡黑提一点对比，弹窗看起来亮、透。
+                Color.clear.background(.ultraThinMaterial)
+                    .ignoresSafeArea()
+                    .transition(.opacity)
+                Color.black.opacity(0.06)
                     .ignoresSafeArea()
                     .transition(.opacity)
                     .onTapGesture { closeTop() }
@@ -96,18 +101,22 @@ private struct ModalCard<Content: View>: View {
         }
         .padding(22)
         .frame(width: width)
-        // v0.5.1 透明主题：所有小弹窗用 Liquid Glass（对比页定稿）——
-        // 半透明乳白玻璃 + 真模糊 + 顶部亮面 + 极薄亮边；其余主题保持
-        // pal.modal 不动。背景要整体裁成圆角，否则超薄材质会露出方角。
+        // v0.5.2：所有小弹窗在浅色、透明主题都用 Liquid Glass（v0.5.1
+        // 只在透明主题生效，浅色仍是近不透的白底 pal.modal——用户看到
+        // 的“白色半透明弹窗”就是它）。白底降到几乎没有（0.14→0.06），
+        // 亮靠 ultraThinMaterial 的真模糊 + 顶部亮面 + 极薄亮边；阴影
+        // 也收弱（0.35/30px → 0.16/14px），不再是“周围阴影 + 白卡”。
+        // 深色主题保持 pal.modal 不动。背景要整体裁成圆角，否则超薄
+        // 材质会露出方角。
         .background(
             ZStack {
-                if state.theme == .transparent {
+                if state.theme != .dark {
                     Color.clear.background(.ultraThinMaterial)
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
                         .fill(LinearGradient(
-                            colors: [Color.white.opacity(0.46), Color.white.opacity(0.30)],
+                            colors: [Color.white.opacity(0.14), Color.white.opacity(0.06)],
                             startPoint: .top, endPoint: .bottom))
-                    LinearGradient(colors: [Color.white.opacity(0.30), Color.white.opacity(0.0)],
+                    LinearGradient(colors: [Color.white.opacity(0.18), Color.white.opacity(0.0)],
                                    startPoint: .top, endPoint: .center)
                 } else {
                     RoundedRectangle(cornerRadius: 22, style: .continuous).fill(state.pal.modal)
@@ -117,14 +126,15 @@ private struct ModalCard<Content: View>: View {
         )
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
             .strokeBorder(
-                state.theme == .transparent
+                state.theme != .dark
                     ? LinearGradient(
                         colors: [Color.white.opacity(0.85), Color.white.opacity(0.45), Color.white.opacity(0.30)],
                         startPoint: .top, endPoint: .bottom)
                     : LinearGradient(colors: [state.pal.stroke],
                                      startPoint: .top, endPoint: .bottom),
                 lineWidth: 1))
-        .shadow(color: .black.opacity(state.theme == .transparent ? 0.35 : 0.5), radius: 30, y: 18)
+        .shadow(color: .black.opacity(state.theme == .dark ? 0.5 : 0.16),
+                radius: state.theme == .dark ? 30 : 14, y: state.theme == .dark ? 18 : 8)
     }
 }
 

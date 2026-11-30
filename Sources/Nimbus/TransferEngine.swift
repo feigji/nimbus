@@ -21,6 +21,10 @@ import Combine
 //   并发再多速度反而下降（管子已被占满，多路只剩开销和互相挤占），
 //   所以默认改保守值 4，用户可在设置里改（2/4/8/12/16，最高 16）。
 // - 失败：每块最多 3 次尝试，第 2/3 次先重新调 filemetas 换链再试。
+// - v0.5.2 流式取数：块内再切 1MB 子块逐个拉，每子块到手即写盘、即报
+//   进度（baidunetgo/BaiduPCS-Go 同款 64KB 级推进的做法；旧版一整块
+//   data(for:) 等整块到手才写进度，8MB 一块就是“走一段、卡一下”）。
+//   子块请求无响应超时 60 秒，超时换链重试，不让慢块钉死 worker。
 // - 断点：~/Library/Application Support/Nimbus/Transfers/DownloadStates/
 //   下的 <SHA256(目标绝对路径)前16位>.json，存已完成块索引、totalBytes、
 //   原始 dlink（不含 token，绝不存 access_token）。不在用户文件旁边写侧文件。
@@ -302,6 +306,12 @@ actor DownloadChunkQueue {
         return (doneBytes, completed.sorted())
     }
 
+    /// 已完成块的累计字节（进行中分片的已到字节不计，由 worker 另算）。
+    func doneBytes() -> UInt64 { doneBytes }
+
+    /// 已完成块索引（节流进度事件用：不传会把 UI 里的已完成集合清掉）。
+    func completedIndices() -> [Int] { completed.sorted() }
+
     func noteRetry() { retries += 1 }
     func retryCount() -> Int { retries }
     func currentDlink() -> String { dlink }
@@ -499,71 +509,97 @@ struct DownloadRunner: @unchecked Sendable {
     private func downloadWorker(queue: DownloadChunkQueue, writer: ChunkWriter,
                                 tracker: SpeedTracker, ranges: [Range<UInt64>],
                                 snapshot: DownloadTask, events: DownloadEventBox) async throws {
+        var lastYield = Date.distantPast
+        var pendingBytes: UInt64 = 0
         while let idx = await queue.next() {
             try Task.checkCancellation()
             let range = ranges[idx]
-            let expected = Int(range.upperBound - range.lowerBound)
-            var data: Data? = nil
-            var lastError: Error? = nil
-            for attempt in 0..<Self.maxChunkRetries {
-                if Task.isCancelled { throw CancellationError() }
-                if attempt > 0 {
-                    // 先换链（重新调 filemetas）再试。
-                    await queue.noteRetry()
-                    if let fresh = try? await linkFetcher(snapshot.fsId) {
-                        await queue.setDlink(fresh)
-                    }
-                }
-                do {
-                    let raw = await queue.currentDlink()
-                    guard let url = URL(string: authenticatedURL(rawDlink: raw)) else {
-                        throw Fail("下载链接无效")
-                    }
-                    var req = URLRequest(url: url)
-                    req.setValue("bytes=\(range.lowerBound)-\(range.upperBound - 1)",
-                                 forHTTPHeaderField: "Range")
-                    let (chunk, resp) = try await session.data(for: req)
-                    guard let http = resp as? HTTPURLResponse else {
-                        throw Fail("下载无响应")
-                    }
-                    // 206 是正常分块响应；200 仅在整文件只有一块且长度吻合时接受。
-                    guard http.statusCode == 206
-                        || (http.statusCode == 200 && ranges.count == 1 && chunk.count == expected)
-                    else {
-                        throw Fail("分块 \(idx) 请求失败（HTTP \(http.statusCode)）")
-                    }
-                    guard chunk.count == expected else {
-                        throw Fail("分块 \(idx) 长度不符（收到 \(chunk.count) 字节，期望 \(expected) 字节）")
-                    }
-                    data = chunk
-                    break
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
+            // 块内再切 1MB 子块：每子块到手即写盘、即报进度，进度按 1MB
+            // 级别推进，不再等整块（8MB）到手才跳一下。子块 60 秒无响应
+            // 即超时换链重试（request 超时是无数据空闲超时）。
+            let subSize: UInt64 = 1 * 1024 * 1024
+            var subStart = range.lowerBound
+            var chunkWritten: UInt64 = 0
+            while subStart < range.upperBound {
+                try Task.checkCancellation()
+                let subEnd = min(subStart + subSize, range.upperBound)
+                let subRange = subStart..<subEnd
+                let subExpected = Int(subEnd - subStart)
+                var subData: Data? = nil
+                var lastError: Error? = nil
+                for attempt in 0..<Self.maxChunkRetries {
                     if Task.isCancelled { throw CancellationError() }
-                    lastError = error
-                    continue
+                    if attempt > 0 {
+                        await queue.noteRetry()
+                        if let fresh = try? await linkFetcher(snapshot.fsId) {
+                            await queue.setDlink(fresh)
+                        }
+                    }
+                    do {
+                        let raw = await queue.currentDlink()
+                        guard let url = URL(string: authenticatedURL(rawDlink: raw)) else {
+                            throw Fail("下载链接无效")
+                        }
+                        var req = URLRequest(url: url)
+                        req.setValue("bytes=\(subRange.lowerBound)-\(subRange.upperBound - 1)",
+                                     forHTTPHeaderField: "Range")
+                        req.timeoutInterval = 60
+                        let (chunk, resp) = try await session.data(for: req)
+                        guard let http = resp as? HTTPURLResponse else {
+                            throw Fail("下载无响应")
+                        }
+                        guard http.statusCode == 206
+                            || (http.statusCode == 200 && ranges.count == 1 && chunk.count == subExpected)
+                        else {
+                            throw Fail("分块 \(idx) 请求失败（HTTP \(http.statusCode)）")
+                        }
+                        guard chunk.count == subExpected else {
+                            throw Fail("分块 \(idx) 长度不符（收到 \(chunk.count) 字节，期望 \(subExpected) 字节）")
+                        }
+                        subData = chunk
+                        break
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        if Task.isCancelled { throw CancellationError() }
+                        lastError = error
+                        continue
+                    }
                 }
+                guard let data = subData else {
+                    throw lastError ?? Fail("分块 \(idx) 下载失败")
+                }
+                try Task.checkCancellation()
+                try await writer.write(data, at: subRange.lowerBound)
+                chunkWritten += UInt64(data.count)
+                pendingBytes += UInt64(data.count)
+                // 节流报进度：每 0.25 秒报一次（含本块已写字节），不然
+                // 1MB 一报、30MB/s 就是每秒 30 次主线程事件，界面抖。
+                let now = Date()
+                if now.timeIntervalSince(lastYield) >= 0.25 {
+                    lastYield = now
+                    let base = await queue.doneBytes()
+                    let doneList = await queue.completedIndices()
+                    let (speed, eta) = await tracker.note(
+                        bytes: pendingBytes, doneBytes: base + chunkWritten,
+                        totalBytes: snapshot.totalBytes)
+                    pendingBytes = 0
+                    let rc = await queue.retryCount()
+                    events.yield(.progress(doneBytes: base + chunkWritten, speedBytesPerSec: speed,
+                                           etaSeconds: eta, retryCount: rc, completedChunks: doneList))
+                }
+                subStart = subEnd
             }
-            guard data != nil else {
-                throw lastError ?? Fail("分块 \(idx) 下载失败")
-            }
-            try Task.checkCancellation()
-            // 写完即释放 chunk：chunk 只在 if let 作用域内持有，写完出作用域
-            // 后再把 data 置 nil，12 并发 × 4MB 不再常驻已写分片。
-            let byteCount = data?.count ?? 0
-            if let chunk = data {
-                try await writer.write(chunk, at: range.lowerBound)
-            }
-            data = nil
             let (done, completed) = await queue.complete(idx)
             let (speed, eta) = await tracker.note(
-                bytes: UInt64(byteCount), doneBytes: done, totalBytes: snapshot.totalBytes)
+                bytes: pendingBytes, doneBytes: done, totalBytes: snapshot.totalBytes)
+            pendingBytes = 0
             let rc = await queue.retryCount()
             events.yield(.progress(doneBytes: done, speedBytesPerSec: speed, etaSeconds: eta,
                                    retryCount: rc, completedChunks: completed))
         }
     }
+
 }
 
 // MARK: - 引擎（@MainActor，UI 层持有并绑定 tasks）

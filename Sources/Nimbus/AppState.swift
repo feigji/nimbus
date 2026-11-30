@@ -1081,12 +1081,9 @@ final class AppState: ObservableObject {
             streamPlayer.reopen(fsId: fsId)
             return
         }
-        // 播满 2 个时不再用红色大字报：IINA 按钮本身已变灰（悬停有提示），
-        // 这里直接返回；"正在准备播放"也不写红字——点后已有加载弹窗，
-        // 真失败时 catch 里的错误提示才写红字（播满的竞态除外，同样静默）。
-        if streamPlayer.playing.count >= StreamPlaybackManager.maxConcurrentStreams {
-            return
-        }
+        // v0.5.2 单视频：开新视频时旧的在 streamPlayer.play 里自动停掉，
+        // 这里不再拦“播满”。"正在准备播放"不写红字——点后已有加载弹窗，
+        // 真失败时 catch 里的错误提示才写红字。
         guard streamPlayer.isIINAInstalled else {
             fMsg = "请先安装 IINA 播放器。"
             return
@@ -1097,10 +1094,7 @@ final class AppState: ObservableObject {
                 try await self.streamPlayer.play(entry: entry)
                 self.fMsg = ""
             } catch {
-                let msg = errString(error)
-                if !msg.contains("同时最多播") {
-                    self.fMsg = "播放失败：\(msg)"
-                }
+                self.fMsg = "播放失败：\(errString(error))"
             }
         }
     }

@@ -262,6 +262,44 @@ struct PrecreateResult: Sendable {
     var blockList: [Int]
 }
 
+/// superfile2 上传进度回调注册表：URLSession 的 didSendBodyData 只在
+/// 建会话时绑定的 delegate 上回调，所以共享上传会话建的时候就挂这个
+/// delegate；每次 superfile2 按任务 id 登记回调，完成即注销。回调在
+/// delegate 队列上跑，只做查表 + 调闭包，不碰 actor、不进日志。
+/// （baidunetgo 同款：分片上传用 counting reader，每 Read 一次就报进度；
+///  这里用系统原生的 didSendBodyData，效果一样——进度按字节流推进，
+///  不再等整片传完才跳一下。）
+final class PcsUploadProgressDelegate: NSObject, URLSessionTaskDelegate {
+    static let shared = PcsUploadProgressDelegate()
+    private let lock = NSLock()
+    private var handlers: [Int: @Sendable (Int64, Int64) -> Void] = [:]
+
+    func register(taskId: Int, handler: @Sendable @escaping (Int64, Int64) -> Void) {
+        lock.lock(); handlers[taskId] = handler; lock.unlock()
+    }
+
+    func unregister(taskId: Int) {
+        lock.lock(); handlers[taskId] = nil; lock.unlock()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didSendBodyData bytesSent: Int64, totalBytesSent: Int64,
+                    totalBytesExpectedToSend: Int64) {
+        lock.lock(); let h = handlers[task.taskIdentifier]; lock.unlock()
+        h?(totalBytesSent, totalBytesExpectedToSend)
+    }
+}
+
+/// URLSessionTask 的线程安全持有盒：取消时从别的 Task 里 cancel 它。
+private final class UploadTaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _task: URLSessionTask?
+    var task: URLSessionTask? {
+        get { lock.lock(); defer { lock.unlock() }; return _task }
+        set { lock.lock(); defer { lock.unlock() }; _task = newValue }
+    }
+}
+
 final class XpanClient {
     private let token: String
     private let session: URLSession
@@ -296,7 +334,8 @@ final class XpanClient {
         upCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         upCfg.timeoutIntervalForRequest = 600
         upCfg.timeoutIntervalForResource = 600
-        return URLSession(configuration: upCfg)
+        return URLSession(configuration: upCfg,
+                          delegate: PcsUploadProgressDelegate.shared, delegateQueue: nil)
     }()
 
     init(token: String, calls: Counter, uploadSession: URLSession? = nil) {
@@ -640,7 +679,11 @@ final class XpanClient {
     ///   errno/error_code（有的话）、分片大小、所用超时秒数；已传进度由调用方
     ///   UploadEngine 的进度事件写，这里不重复。
     /// - URL 里含 access_token：绝不打印、绝不写日志（本函数无任何日志）。
-    func superfile2(path: String, uploadId: String, partseq: Int, data: Data) async throws {
+    /// - Parameter onProgress: 每发一批字节回调（已发字节，总字节）：
+    ///   调用方据此报上传进度，进度按字节流推进，不再等整片传完才跳。
+    ///   为 nil 时走原来的 upload(for:fromFile:)（无进度回调）。
+    func superfile2(path: String, uploadId: String, partseq: Int, data: Data,
+                    onProgress: (@Sendable (Int64, Int64) -> Void)? = nil) async throws {
         let timeout = Self.uploadTimeout(forByteCount: data.count)
         let sizeText = fmtSize(UInt64(data.count))
         func fail(_ httpDesc: String, _ reason: String) -> Fail {
@@ -695,7 +738,12 @@ final class XpanClient {
         let respData: Data
         let resp: URLResponse
         do {
-            (respData, resp) = try await uploadSession.upload(for: req, fromFile: tmpURL)
+            if let onProgress {
+                (respData, resp) = try await uploadWithProgress(
+                    req: req, file: tmpURL, onProgress: onProgress)
+            } else {
+                (respData, resp) = try await uploadSession.upload(for: req, fromFile: tmpURL)
+            }
         } catch {
             // 超时 / 断网等：URLSession 抛 URLError，无 HTTP 响应。
             throw fail("无响应/超时", errString(error))
@@ -734,6 +782,43 @@ final class XpanClient {
                 }
             }
         }
+    }
+
+    /// 带进度的流式上传：uploadTask + delegate 的 didSendBodyData 報进度。
+    /// 用 continuation 桥回 async；外层 Task 取消时 cancel 底下的任务；
+    /// 完成/失败都注销回调。注入的测试会话若没挂 delegate，进度回调
+    /// 不触发，但上传本身照常走完（只是没进度）。
+    private func uploadWithProgress(req: URLRequest, file: URL,
+                                    onProgress: @Sendable @escaping (Int64, Int64) -> Void
+    ) async throws -> (Data, URLResponse) {
+        let box = UploadTaskBox()
+        return try await withTaskCancellationHandler(operation: {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<(Data, URLResponse), Error>) in
+                // taskRef 先声明：完成回调里要按任务 id 注销回调，不能在
+                // let task = ... { ... task ... } 里自引（编译不过）。
+                var taskRef: URLSessionTask?
+                let task = uploadSession.uploadTask(with: req, fromFile: file) { data, resp, error in
+                    if let t = taskRef {
+                        PcsUploadProgressDelegate.shared.unregister(taskId: t.taskIdentifier)
+                    }
+                    if let error {
+                        cont.resume(throwing: error)
+                        return
+                    }
+                    guard let data, let resp else {
+                        cont.resume(throwing: Fail("上传无响应"))
+                        return
+                    }
+                    cont.resume(returning: (data, resp))
+                }
+                taskRef = task
+                box.task = task
+                PcsUploadProgressDelegate.shared.register(taskId: task.taskIdentifier, handler: onProgress)
+                task.resume()
+            }
+        }, onCancel: {
+            box.task?.cancel()
+        })
     }
 
     func createDir(_ path: String) throws {

@@ -228,6 +228,12 @@ actor UploadChunkQueue {
         return (doneBytes, completed.sorted())
     }
 
+    /// 已完成分片的累计字节（进行中分片的已发字节不计，由 worker 另算）。
+    func doneBytes() -> UInt64 { doneBytes }
+
+    /// 已完成分片索引（节流进度事件用：不传会把 UI 里的已完成集合清掉）。
+    func completedIndices() -> [Int] { completed.sorted() }
+
     func noteRetry() { retries += 1 }
     func retryCount() -> Int { retries }
 
@@ -290,11 +296,14 @@ struct UploadRunner: @unchecked Sendable {
     /// 31363 根因与 XpanClient.createFile 注释）；阶段续传只重试合并时
     /// 传旧 uploadId。
     let createFile: @Sendable (String, String, UInt64, [String], Int) async throws -> Void
-    let uploader: @Sendable (String, String, Int, Data) async throws -> Void
+    /// uploader 闭包：(path, uploadId, partseq, data, onProgress)。
+    /// onProgress 每发一批字节回调（已发，总），供 worker 报流式进度。
+    let uploader: @Sendable (String, String, Int, Data, @Sendable (Int64, Int64) -> Void) async throws -> Void
     let moveTo: @Sendable (String, String) async throws -> Void
     let listDir: @Sendable (String) async throws -> [FileEntry]
 
-    private static let maxChunkRetries = 3
+    /// 每分片最多 5 次尝试（baidunetgo/BaiduPCS-Go 同款；旧版 3 次）。
+    private static let maxChunkRetries = 5
 
     // MARK: MD5（CryptoKit Insecure.MD5；流式分段，不一次读入大文件）
 
@@ -738,7 +747,27 @@ struct UploadRunner: @unchecked Sendable {
         } // while true：31363 恢复轮
     }
 
-    /// 单个 worker：空闲即从队列领下一片，3 次重试，失败原因要具体
+    /// 上传进度节流盒：delegate 每发一批字节就回调，太密；0.25 秒
+    /// 最多转发一次增量（重试时已发字节归零，lastSent 跟着归零）。
+    private final class UploadProgressThrottle: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lastYield = Date.distantPast
+        private var lastSent: Int64 = 0
+
+        /// 返回本次应上报的增量字节；太密返回 nil。
+        func delta(sent: Int64) -> Int64? {
+            lock.lock(); defer { lock.unlock() }
+            if sent < lastSent { lastSent = 0 }
+            let now = Date()
+            guard sent == 0 || now.timeIntervalSince(lastYield) >= 0.25 else { return nil }
+            lastYield = now
+            let d = sent - lastSent
+            lastSent = sent
+            return d > 0 ? d : nil
+        }
+    }
+
+    /// 单个 worker：空闲即从队列领下一片，5 次重试，失败原因要具体
     /// （含分片号与最后一次错误原文）；成功后写进度事件。
     /// 内存：分片 Data 只在单次尝试的 do 作用域内持有，uploader 返回后
     /// 即释放，不会让已传分片滞留在 worker 栈上（4 并发 × 大分片不再
@@ -753,6 +782,22 @@ struct UploadRunner: @unchecked Sendable {
             let expected = Int(range.upperBound - range.lowerBound)
             var lastError: Error? = nil
             var uploaded = false
+            // 流式进度：每发一批字节就回调，节流后报给 UI（done = 已完成
+            // 分片 + 本片已发字节），进度按字节流推进，不再等整片传完。
+            let throttle = UploadProgressThrottle()
+            let onProgress: @Sendable (Int64, Int64) -> Void = { sent, _ in
+                guard let delta = throttle.delta(sent: sent) else { return }
+                Task {
+                    let base = await queue.doneBytes()
+                    let doneList = await queue.completedIndices()
+                    let (speed, eta) = await tracker.note(
+                        bytes: UInt64(delta), doneBytes: base + UInt64(sent),
+                        totalBytes: snapshot.totalBytes)
+                    let rc = await queue.retryCount()
+                    events.yield(.progress(doneBytes: base + UInt64(sent), speedBytesPerSec: speed,
+                                           etaSeconds: eta, retryCount: rc, completedChunks: doneList))
+                }
+            }
             for _ in 0..<Self.maxChunkRetries {
                 if Task.isCancelled { throw CancellationError() }
                 do {
@@ -761,7 +806,7 @@ struct UploadRunner: @unchecked Sendable {
                     guard data.count == expected else {
                         throw Fail("分片 \(idx) 读取长度不符（读到 \(data.count) 字节，期望 \(expected) 字节）")
                     }
-                    try await uploader(remotePath, uploadId, idx, data)
+                    try await uploader(remotePath, uploadId, idx, data, onProgress)
                     uploaded = true
                     break
                 } catch is CancellationError {
@@ -838,7 +883,7 @@ final class UploadEngine: ObservableObject {
     private let precreate: @Sendable (String, UInt64, [String], Int, String, String) async throws -> PrecreateResult
     private let locateUpload: @Sendable () async throws -> [String]
     private let createFile: @Sendable (String, String, UInt64, [String], Int) async throws -> Void
-    private let uploader: @Sendable (String, String, Int, Data) async throws -> Void
+    private let uploader: @Sendable (String, String, Int, Data, @Sendable (Int64, Int64) -> Void) async throws -> Void
     private let moveTo: @Sendable (String, String) async throws -> Void
     private let listDir: @Sendable (String) async throws -> [FileEntry]
 
@@ -858,7 +903,7 @@ final class UploadEngine: ObservableObject {
          precreate: (@Sendable (String, UInt64, [String], Int, String, String) async throws -> PrecreateResult)? = nil,
          locateUpload: (@Sendable () async throws -> [String])? = nil,
          createFile: (@Sendable (String, String, UInt64, [String], Int) async throws -> Void)? = nil,
-         uploader: (@Sendable (String, String, Int, Data) async throws -> Void)? = nil,
+         uploader: (@Sendable (String, String, Int, Data, @Sendable (Int64, Int64) -> Void) async throws -> Void)? = nil,
          moveTo: (@Sendable (String, String) async throws -> Void)? = nil,
          listDir: (@Sendable (String) async throws -> [FileEntry])? = nil) {
         self.tokenReader = tokenReader ?? Self.defaultTokenReader
@@ -907,20 +952,23 @@ final class UploadEngine: ObservableObject {
         }.value
     }
 
-    nonisolated static func defaultUploaderClosure(session: URLSession?) -> @Sendable (String, String, Int, Data) async throws -> Void {
-        { path, uploadId, partseq, data in
+    nonisolated static func defaultUploaderClosure(session: URLSession?) -> @Sendable (String, String, Int, Data, @Sendable (Int64, Int64) -> Void) async throws -> Void {
+        { path, uploadId, partseq, data, onProgress in
             try await Self.defaultUploader(
-                path: path, uploadId: uploadId, partseq: partseq, data: data, session: session)
+                path: path, uploadId: uploadId, partseq: partseq, data: data, session: session,
+                onProgress: onProgress)
         }
     }
 
-    nonisolated static func defaultUploader(path: String, uploadId: String, partseq: Int, data: Data, session: URLSession?) async throws {
+    nonisolated static func defaultUploader(path: String, uploadId: String, partseq: Int, data: Data, session: URLSession?,
+                                            onProgress: (@Sendable (Int64, Int64) -> Void)? = nil) async throws {
         guard let token = LocalStore.loadToken(), !token.isEmpty else {
             throw Fail("尚未授权全盘 API（请到设置页粘贴 access_token）")
         }
         try await Task.detached(priority: .userInitiated) {
             let client = XpanClient(token: token, calls: Counter(), uploadSession: session)
-            try await client.superfile2(path: path, uploadId: uploadId, partseq: partseq, data: data)
+            try await client.superfile2(path: path, uploadId: uploadId, partseq: partseq, data: data,
+                                        onProgress: onProgress)
         }.value
     }
 

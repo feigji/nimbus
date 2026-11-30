@@ -60,6 +60,15 @@ struct TasksView: View {
                                     .font(.system(size: 12.5))
                                     .foregroundColor(state.pal.faint)
                                     .monospacedDigit()
+                                // v0.5.2：显示取数速度（传输页原来没有速度，
+                                // 只能看 IINA 转圈时的速度）。不加进度条——
+                                // 滑动窗口播放，线性进度条没意义（用户定）。
+                                if info.speedBytesPerSec > 0 {
+                                    Text("\(fmtSize(UInt64(info.speedBytesPerSec)))/s")
+                                        .font(.system(size: 12.5))
+                                        .foregroundColor(state.pal.muted)
+                                        .monospacedDigit()
+                                }
                                 SmallButton(title: "停止") {
                                     state.streamPlayer.stop(id: info.id)
                                 }

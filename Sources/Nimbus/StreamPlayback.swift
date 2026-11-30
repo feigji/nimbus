@@ -4,7 +4,20 @@ import AppKit
 import Combine
 
 // ---------------------------------------------------------------------------
-// 流媒体播放（v0.5.1）：本地中转 + IINA 播放
+// 流媒体播放（v0.5.2）：本地中转 + IINA 播放
+//
+// v0.5.2 真机问题（2026-11-30）与改法：
+// 1. 单视频：一次只播一个，开新视频自动关旧的（取代最多 2 个）。
+// 2. 关视频（IINA 没关）30 多秒才消失：serve 等整块的 waitForRange 最长
+//    60 秒才退出，连接断了也发现不了。改成 0.2 秒轮询等数据 + 查连接
+//    状态，断开 200ms 内发现；宽限由 8 秒改成 5 秒。
+// 3. 播着卡、取数一卡一卡：旧版一整块 data(for:) 等整块到手才写进度，
+//    300 秒超时能把 worker 钉死几分钟（6GB 视频播两分钟就卡，缓存才
+//    几百 MB）。改成分块内再切 256KB 子块逐个拉，每子块 15 秒无响应即
+//    超时换链重试，边到边写盘、边到边给 IINA（256KB 切片），进度按
+//    64KB 级别推进；被领走很久没进展的块可被别的 worker 抢走。
+// 4. 传输页播视频没速度：会话记取数速度，1 秒刷新显示；不加进度条
+//    （滑动窗口播放，线性进度条没意义）。
 //
 // 总体做法：不直接把百度直链丢给 IINA（单路、没缓存、过期就断），
 // Nimbus 里起一个只给本机用的小服务（127.0.0.1 随机端口），IINA 连它，
@@ -252,6 +265,16 @@ actor StreamSession {
     private var dlink: String
     private var completed: Set<Int>
     private var claimed: Set<Int> = []
+    /// 领走时间（抢活儿用）：一块被领走超过 20 秒还没完成，别的 worker
+    /// 或拖动时的 ensureChunk 可以抢过来重取，不用等原 worker 的 300 秒。
+    private var claimedAt: [Int: Date] = [:]
+    /// 未完成块的已到字节（分块内子块边到边写盘）：serve 按 256KB 切片等
+    /// 数据时，只要覆盖到该片就给 IINA，不用等整块。
+    private var partialBytes: [Int: Int] = [:]
+    /// 取数速度统计（传输页速度显示用）：累计已取字节 + 3 秒滑动窗口样本。
+    private var fetchedTotal: UInt64 = 0
+    private var speedSamples: [(Date, UInt64)] = []
+    private let sessionStart = Date()
     private var playhead: UInt64 = 0
     private(set) var failed = false
     private(set) var failureMessage: String?
@@ -341,9 +364,46 @@ actor StreamSession {
     /// serve() 在等数据前先调它，拖动的新位置不用排队等旧预取。
     func ensureChunk(_ idx: Int) async {
         guard !stopped, !failed, idx >= 0, idx < ranges.count else { return }
-        guard !completed.contains(idx), !claimed.contains(idx) else { return }
+        guard !completed.contains(idx) else { return }
+        if claimed.contains(idx) {
+            // 被领走但 10 秒没进展（worker 被慢子块钉住）：抢过来自己取。
+            if let at = claimedAt[idx], Date().timeIntervalSince(at) < 10 { return }
+            claimed.remove(idx)
+        }
         claimed.insert(idx)
+        claimedAt[idx] = Date()
         await fetchChunk(idx)
+    }
+
+    /// 当前取数速度（字节/秒，3 秒滑动窗口；窗口不足按自开始平均）。
+    func currentSpeed() -> Double {
+        let now = Date()
+        speedSamples.removeAll { now.timeIntervalSince($0.0) > 3 }
+        guard let first = speedSamples.first, let last = speedSamples.last else { return 0 }
+        let span = last.0.timeIntervalSince(first.0)
+        if span >= 0.5 {
+            return Double(last.1 - first.1) / span
+        }
+        let elapsed = max(now.timeIntervalSince(sessionStart), 0.1)
+        return Double(fetchedTotal) / elapsed
+    }
+
+    /// 指定区间是否已覆盖（含未完成块的已到字节）：serve 轮询等数据用，
+    /// 不用等整块，256KB 片到了就给。
+    func isCovered(_ range: Range<UInt64>) -> Bool {
+        guard !range.isEmpty, !ranges.isEmpty else { return totalBytes == 0 || range.isEmpty }
+        let first = Int(range.lowerBound / UInt64(chunkSize))
+        let last = Int((range.upperBound - 1) / UInt64(chunkSize))
+        guard first >= 0, last < ranges.count, first <= last else { return false }
+        for idx in first...last {
+            if completed.contains(idx) { continue }
+            let chunkStart = UInt64(idx * chunkSize)
+            let needStart = max(range.lowerBound, chunkStart)
+            let needEnd = min(range.upperBound, ranges[idx].upperBound)
+            let need = Int(needEnd - needStart)
+            if (partialBytes[idx] ?? 0) < need { return false }
+        }
+        return true
     }
 
     private func fetchPriority(_ idx: Int) async {
@@ -372,7 +432,7 @@ actor StreamSession {
         var pos = offset
         while remaining > 0 && pos < totalBytes {
             let idx = Int(pos / UInt64(chunkSize))
-            guard completed.contains(idx),
+            guard completed.contains(idx) || (partialBytes[idx] ?? 0) > 0,
                   let chunk = StreamCache.readChunk(fsId: fsId, index: idx) else { return nil }
             let chunkStart = UInt64(idx * chunkSize)
             let inChunk = Int(pos - chunkStart)
@@ -394,8 +454,17 @@ actor StreamSession {
         let playheadChunk = Int(playhead / UInt64(chunkSize))
         let end = min(playheadChunk + Self.prefetchChunks, ranges.count)
         for idx in playheadChunk..<end {
-            if !completed.contains(idx), !claimed.contains(idx) {
+            if completed.contains(idx) { continue }
+            if !claimed.contains(idx) {
                 claimed.insert(idx)
+                claimedAt[idx] = Date()
+                return idx
+            }
+            // 被领走超过 20 秒还没完成：原 worker 大概率被慢子块钉住，
+            // 抢过来重取（原 worker 的 fetchChunk 退出时 defer 会放标记，
+            // 但它若已在取子块，重取的那份写盘是幂等的，不会写坏）。
+            if let at = claimedAt[idx], Date().timeIntervalSince(at) > 20 {
+                claimedAt[idx] = Date()
                 return idx
             }
         }
@@ -416,61 +485,126 @@ actor StreamSession {
     private func fetchChunk(_ idx: Int) async {
         // 调用方（claimNext / ensureChunk）已把 idx 记进 claimed；
         // 这里 defer 保证任何出口都释放领走标记，不再每个分支手写。
-        defer { claimed.remove(idx) }
+        defer { claimed.remove(idx); claimedAt[idx] = nil }
         let range = ranges[idx]
         let expected = Int(range.upperBound - range.lowerBound)
+        // 块内再切 256KB 子块逐个拉：每子块到手即写盘（serve 可提前给
+        // IINA），子块 15 秒无响应即超时换链重试，不再等整块 / 300 秒。
+        // 这样取数进度是 256KB 级别推进，不是整块到手才跳一下。
+        let subSize = 256 * 1024
+        var subRanges: [Range<UInt64>] = []
+        var subStart = range.lowerBound
+        while subStart < range.upperBound {
+            let subEnd = min(subStart + UInt64(subSize), range.upperBound)
+            subRanges.append(subStart..<subEnd)
+            subStart = subEnd
+        }
         var lastError: Error?
-        for attempt in 0..<3 {
-            if Task.isCancelled { return }
-            if attempt > 0 {
-                // 先换链（重新调 filemetas）再试：直链过期 403 走这里恢复。
-                if let fresh = try? await linkFetcher(fsId) { dlink = fresh }
-            }
-            do {
-                guard let url = URL(string: authenticatedURL(dlink)) else {
-                    throw Fail("下载链接无效")
-                }
-                var req = URLRequest(url: url)
-                req.setValue("bytes=\(range.lowerBound)-\(range.upperBound - 1)",
-                             forHTTPHeaderField: "Range")
-                let (data, resp) = try await session.data(for: req)
-                guard let http = resp as? HTTPURLResponse else {
-                    throw Fail("播放取数无响应")
-                }
-                // 206 正常；200 仅在整文件只有一块且长度吻合时接受（与下载引擎同款）。
-                guard http.statusCode == 206
-                    || (http.statusCode == 200 && ranges.count == 1 && data.count == expected)
-                else {
-                    throw Fail("取数失败（HTTP \(http.statusCode)）")
-                }
-                guard data.count == expected else {
-                    throw Fail("取数长度不符（收到 \(data.count) 字节，期望 \(expected) 字节）")
-                }
-                StreamCache.writeChunk(fsId: fsId, index: idx, data: data)
-                completed.insert(idx)
-                consecutiveFailures = 0
-                persistState()
-                evictFarChunksIfNeeded()
-                // 跨文件上限不用每块都扫全盘（块文件多了是 O(n²)）：
-                // 每 64 块查一次，超的那 64MB 以内下次查到就清；启动、
-                // 开播、手动清理时 enforceCap 本来就会再兜底。
-                if completed.count % 64 == 0 {
-                    StreamCache.enforceCap(limit: capBytes, except: [fsId])
-                }
-                return
-            } catch is CancellationError {
-                return
-            } catch {
-                lastError = error
+        for sub in subRanges {
+            let subExpected = Int(sub.upperBound - sub.lowerBound)
+            var got: Data? = nil
+            for attempt in 0..<3 {
                 if Task.isCancelled { return }
-                continue
+                if attempt > 0 {
+                    // 先换链（重新调 filemetas）再试：直链过期 403 走这里恢复。
+                    if let fresh = try? await linkFetcher(fsId) { dlink = fresh }
+                }
+                do {
+                    guard let url = URL(string: authenticatedURL(dlink)) else {
+                        throw Fail("下载链接无效")
+                    }
+                    var req = URLRequest(url: url)
+                    req.setValue("bytes=\(sub.lowerBound)-\(sub.upperBound - 1)",
+                                 forHTTPHeaderField: "Range")
+                    // 子块请求无响应超时 15 秒：URLSession 的 request 超时
+                    // 是“无数据到达”的空闲超时，不是整请求总时长；15 秒
+                    // 没字节就断开换链重试，不让一个慢子块钉死 worker 几分钟。
+                    req.timeoutInterval = 15
+                    let (data, resp) = try await session.data(for: req)
+                    guard let http = resp as? HTTPURLResponse else {
+                        throw Fail("播放取数无响应")
+                    }
+                    guard http.statusCode == 206
+                        || (http.statusCode == 200 && ranges.count == 1 && data.count == subExpected)
+                    else {
+                        throw Fail("取数失败（HTTP \(http.statusCode)）")
+                    }
+                    guard data.count == subExpected else {
+                        throw Fail("取数长度不符（收到 \(data.count) 字节，期望 \(subExpected) 字节）")
+                    }
+                    got = data
+                    break
+                } catch is CancellationError {
+                    return
+                } catch {
+                    lastError = error
+                    if Task.isCancelled { return }
+                    continue
+                }
             }
+            guard let data = got else {
+                consecutiveFailures += 1
+                if consecutiveFailures >= Self.maxConsecutiveFailures {
+                    failed = true
+                    failureMessage = errString(lastError ?? Fail("取数失败"))
+                }
+                return
+            }
+            // 子块到手即写盘：先写到 chunk 文件的对应偏移，serve 的
+            // isCovered 按 partialBytes 判断，后面的 256KB 片不用等整块。
+            writePartialChunk(index: idx, offset: Int(sub.lowerBound - range.lowerBound), data: data)
+            fetchedTotal += UInt64(data.count)
+            speedSamples.append((Date(), fetchedTotal))
+            consecutiveFailures = 0
         }
-        consecutiveFailures += 1
-        if consecutiveFailures >= Self.maxConsecutiveFailures {
-            failed = true
-            failureMessage = errString(lastError ?? Fail("取数失败"))
+        // 落盘校验：读回整块长度不对（写盘失败）时绝不能记完成，
+        // 否则 serve 读到空块会直接断流；按取数失败走重试/失败计数。
+        guard let fullChunk = readPartialChunk(index: idx, expected: expected) else {
+            consecutiveFailures += 1
+            if consecutiveFailures >= Self.maxConsecutiveFailures {
+                failed = true
+                failureMessage = "缓存写入失败"
+            }
+            return
         }
+        _ = fullChunk
+        completed.insert(idx)
+        partialBytes[idx] = nil
+        persistState()
+        evictFarChunksIfNeeded()
+        // 跨文件上限不用每块都扫全盘（块文件多了是 O(n²)）：
+        // 每 64 块查一次，超的那 64MB 以内下次查到就清；启动、
+        // 开播、手动清理时 enforceCap 本来就会再兜底。
+        if completed.count % 64 == 0 {
+            StreamCache.enforceCap(limit: capBytes, except: [fsId])
+        }
+    }
+
+    /// 把子块写到 chunk 文件的对应偏移（FileHandle seek + write，不预分配）：
+    /// 文件不存在时先建空文件；写完记 partialBytes，供 isCovered 判断。
+    private func writePartialChunk(index: Int, offset: Int, data: Data) {
+        let url = StreamCache.chunkFileURL(fsId: fsId, index: index)
+        let fm = FileManager.default
+        try? fm.createDirectory(at: StreamCache.chunkDir(fsId: fsId), withIntermediateDirectories: true)
+        if !fm.fileExists(atPath: url.path) {
+            fm.createFile(atPath: url.path, contents: nil)
+        }
+        guard let handle = try? FileHandle(forWritingTo: url) else { return }
+        defer { try? handle.close() }
+        do {
+            try handle.seek(toOffset: UInt64(offset))
+            handle.write(data)
+            partialBytes[index] = max(partialBytes[index] ?? 0, offset + data.count)
+        } catch { return }
+    }
+
+    /// 读回刚写好的整块（完成时用 FileHandle 的内容重建一次，确保落盘
+    /// 数据与期望长度一致；读不到时返回 nil，调用方用空 Data 兜底——
+    /// completed 标记只认长度，serve 读不到会按缺块处理，不会假成功）。
+    private func readPartialChunk(index: Int, expected: Int) -> Data? {
+        guard let data = StreamCache.readChunk(fsId: fsId, index: index),
+              data.count == expected else { return nil }
+        return data
     }
 
     /// 滑动窗口上限：单个文件已下载字节超上限时，删离播放点最远的块，
@@ -488,6 +622,7 @@ actor StreamSession {
             .sorted { abs($0 - pc) > abs($1 - pc) }
         for idx in outside where remaining > 0 {
             completed.remove(idx)
+            partialBytes[idx] = nil
             StreamCache.deleteChunk(fsId: fsId, index: idx)
             remaining -= 1
         }
@@ -497,6 +632,7 @@ actor StreamSession {
                 .sorted { abs($0 - pc) > abs($1 - pc) }
             for idx in inside where remaining > 0 {
                 completed.remove(idx)
+                partialBytes[idx] = nil
                 StreamCache.deleteChunk(fsId: fsId, index: idx)
                 remaining -= 1
             }
@@ -506,17 +642,6 @@ actor StreamSession {
 
     private func persistState() {
         StreamCache.saveMeta(fsId: fsId, totalBytes: totalBytes)
-    }
-
-    private func isCovered(_ range: Range<UInt64>) -> Bool {
-        guard !range.isEmpty, !ranges.isEmpty else { return totalBytes == 0 || range.isEmpty }
-        let first = Int(range.lowerBound / UInt64(chunkSize))
-        let last = Int((range.upperBound - 1) / UInt64(chunkSize))
-        guard first >= 0, last < ranges.count, first <= last else { return false }
-        for idx in first...last {
-            if !completed.contains(idx) { return false }
-        }
-        return true
     }
 
     /// 只拼串，不打印：token 不进日志（与下载引擎同款）。
@@ -817,19 +942,32 @@ final class StreamServer: @unchecked Sendable {
             // 再进循环等后面的片；已完成或已有 worker 在取时直接返回。
             await session.ensureChunk(Int(start / UInt64(StreamCache.chunkSize)))
             // 记活跃连接：defer 保证任何出口都减回来；连接断了计数归零，
-            // 管理器每秒轮询到就开始算 8 秒宽限，超时自动停播。
+            // 管理器每秒轮询到就开始算 5 秒宽限，超时自动停播。
             noteClientConnected(token: token)
             defer { noteClientDisconnected(token: token) }
-            // 按 1MB 切片边等边发：等一片、发一片，内存只留一片。
+            // 按 256KB 切片边等边发：等一片、发一片，内存只留一片。
+            // 等数据时 0.2 秒轮询一次并查连接状态：IINA 关视频断开连接
+            // 后 200ms 内就能发现并退出，不用等整块的 60 秒超时——
+            // 这就是 v0.5.1 关视频后 30 多秒才消失的根因。
             var offset = start
             while offset <= end {
                 if Task.isCancelled { conn.cancel(); return }
                 if case .cancelled = conn.state { conn.cancel(); return }
                 if case .failed = conn.state { conn.cancel(); return }
-                let sliceLen = Int(min(1_048_576, end - offset + 1))
-                let ok = await session.waitForRange(
-                    offset..<(offset + UInt64(sliceLen)), timeout: StreamSession.waitTimeout)
-                guard ok else { conn.cancel(); return }
+                let sliceLen = Int(min(262_144, end - offset + 1))
+                let sliceRange = offset..<(offset + UInt64(sliceLen))
+                var waited: TimeInterval = 0
+                var covered = await session.isCovered(sliceRange)
+                while !covered {
+                    if Task.isCancelled { conn.cancel(); return }
+                    if case .cancelled = conn.state { conn.cancel(); return }
+                    if case .failed = conn.state { conn.cancel(); return }
+                    if await session.failed { conn.cancel(); return }
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    waited += 0.2
+                    if waited > StreamSession.waitTimeout { conn.cancel(); return }
+                    covered = await session.isCovered(sliceRange)
+                }
                 guard let data = await session.readSlice(offset: offset, length: sliceLen) else {
                     conn.cancel()
                     return
@@ -875,15 +1013,19 @@ final class StreamPlaybackManager: ObservableObject {
         var name: String
         var totalBytes: UInt64
         var cachedBytes: UInt64 = 0
+        var speedBytesPerSec: Double = 0
         var failed = false
         var errorMessage: String?
     }
 
-    static let maxConcurrentStreams = 2
+    /// v0.5.2：一次只播一个（取代最多 2 个）：开新视频自动关旧的，
+    /// 不再留两个名额互相抢带宽（实测两个一起播，第二个只有几百 KB/s）。
+    static let maxConcurrentStreams = 1
     static let iinaBundleId = "com.colliderli.iina"
-    /// IINA 窗口关掉、连接断开后，没人连满这么久就自动停播（秒）。
-    /// 8 秒：IINA 拖进度重连、首帧慢连都有余量；又不至于一直占着名额。
-    static let autoStopGraceSeconds: TimeInterval = 8
+    /// IINA 关视频、连接断开后，没人连满这么久就自动停播（秒）。
+    /// 5 秒（用户要求）：serve 已改成 0.2 秒轮询查断开，5 秒宽限足够
+    /// 覆盖 IINA 拖进度重连；关视频后 5 秒内传输页消失。
+    static let autoStopGraceSeconds: TimeInterval = 5
 
     @Published private(set) var playing: [PlayingInfo] = []
 
@@ -936,8 +1078,10 @@ final class StreamPlaybackManager: ObservableObject {
         let fsId = Int64(entry.fsid) ?? 0
         guard fsId != 0 else { throw Fail("缺少文件 id，无法播放") }
         guard entry.size > 0 else { throw Fail("空文件无法播放") }
-        guard playing.count < Self.maxConcurrentStreams else {
-            throw Fail("同时最多播 2 个视频，请先停掉一个。")
+        // 单视频：已有在播的另一个视频时，先停掉它再开新的；
+        // 同一文件已在播时调用方走 reopen，不会走到这里。
+        if let old = playing.first, old.fsId != fsId {
+            stop(id: old.id)
         }
         let rawDlink = try await TransferEngine.defaultLinkFetcher(fsId: fsId)
         if server == nil { server = StreamServer() }
@@ -966,8 +1110,10 @@ final class StreamPlaybackManager: ObservableObject {
                 let cached = await session.cachedBytes()
                 let failed = await session.failed
                 let msg = await session.failureMessage
+                let speed = await session.currentSpeed()
                 if let i = self.playing.firstIndex(where: { $0.id == token }) {
                     self.playing[i].cachedBytes = cached
+                    self.playing[i].speedBytesPerSec = speed
                     self.playing[i].failed = failed
                     self.playing[i].errorMessage = msg
                 }
