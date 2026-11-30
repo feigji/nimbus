@@ -229,7 +229,7 @@ actor UploadChunkQueue {
     }
 
     /// 已完成分片的累计字节（进行中分片的已发字节不计，由 worker 另算）。
-    func doneBytes() -> UInt64 { doneBytes }
+    func completedBytes() -> UInt64 { doneBytes }
 
     /// 已完成分片索引（节流进度事件用：不传会把 UI 里的已完成集合清掉）。
     func completedIndices() -> [Int] { completed.sorted() }
@@ -298,7 +298,7 @@ struct UploadRunner: @unchecked Sendable {
     let createFile: @Sendable (String, String, UInt64, [String], Int) async throws -> Void
     /// uploader 闭包：(path, uploadId, partseq, data, onProgress)。
     /// onProgress 每发一批字节回调（已发，总），供 worker 报流式进度。
-    let uploader: @Sendable (String, String, Int, Data, @Sendable (Int64, Int64) -> Void) async throws -> Void
+    let uploader: @Sendable (String, String, Int, Data, @escaping @Sendable (Int64, Int64) -> Void) async throws -> Void
     let moveTo: @Sendable (String, String) async throws -> Void
     let listDir: @Sendable (String) async throws -> [FileEntry]
 
@@ -788,7 +788,7 @@ struct UploadRunner: @unchecked Sendable {
             let onProgress: @Sendable (Int64, Int64) -> Void = { sent, _ in
                 guard let delta = throttle.delta(sent: sent) else { return }
                 Task {
-                    let base = await queue.doneBytes()
+                    let base = await queue.completedBytes()
                     let doneList = await queue.completedIndices()
                     let (speed, eta) = await tracker.note(
                         bytes: UInt64(delta), doneBytes: base + UInt64(sent),
@@ -883,7 +883,7 @@ final class UploadEngine: ObservableObject {
     private let precreate: @Sendable (String, UInt64, [String], Int, String, String) async throws -> PrecreateResult
     private let locateUpload: @Sendable () async throws -> [String]
     private let createFile: @Sendable (String, String, UInt64, [String], Int) async throws -> Void
-    private let uploader: @Sendable (String, String, Int, Data, @Sendable (Int64, Int64) -> Void) async throws -> Void
+    private let uploader: @Sendable (String, String, Int, Data, @escaping @Sendable (Int64, Int64) -> Void) async throws -> Void
     private let moveTo: @Sendable (String, String) async throws -> Void
     private let listDir: @Sendable (String) async throws -> [FileEntry]
 
@@ -903,7 +903,7 @@ final class UploadEngine: ObservableObject {
          precreate: (@Sendable (String, UInt64, [String], Int, String, String) async throws -> PrecreateResult)? = nil,
          locateUpload: (@Sendable () async throws -> [String])? = nil,
          createFile: (@Sendable (String, String, UInt64, [String], Int) async throws -> Void)? = nil,
-         uploader: (@Sendable (String, String, Int, Data, @Sendable (Int64, Int64) -> Void) async throws -> Void)? = nil,
+         uploader: (@Sendable (String, String, Int, Data, @escaping @Sendable (Int64, Int64) -> Void) async throws -> Void)? = nil,
          moveTo: (@Sendable (String, String) async throws -> Void)? = nil,
          listDir: (@Sendable (String) async throws -> [FileEntry])? = nil) {
         self.tokenReader = tokenReader ?? Self.defaultTokenReader
@@ -952,7 +952,7 @@ final class UploadEngine: ObservableObject {
         }.value
     }
 
-    nonisolated static func defaultUploaderClosure(session: URLSession?) -> @Sendable (String, String, Int, Data, @Sendable (Int64, Int64) -> Void) async throws -> Void {
+    nonisolated static func defaultUploaderClosure(session: URLSession?) -> @Sendable (String, String, Int, Data, @escaping @Sendable (Int64, Int64) -> Void) async throws -> Void {
         { path, uploadId, partseq, data, onProgress in
             try await Self.defaultUploader(
                 path: path, uploadId: uploadId, partseq: partseq, data: data, session: session,
@@ -961,7 +961,7 @@ final class UploadEngine: ObservableObject {
     }
 
     nonisolated static func defaultUploader(path: String, uploadId: String, partseq: Int, data: Data, session: URLSession?,
-                                            onProgress: (@Sendable (Int64, Int64) -> Void)? = nil) async throws {
+                                            onProgress: (@escaping @Sendable (Int64, Int64) -> Void)? = nil) async throws {
         guard let token = LocalStore.loadToken(), !token.isEmpty else {
             throw Fail("尚未授权全盘 API（请到设置页粘贴 access_token）")
         }

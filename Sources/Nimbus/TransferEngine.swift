@@ -307,7 +307,7 @@ actor DownloadChunkQueue {
     }
 
     /// 已完成块的累计字节（进行中分片的已到字节不计，由 worker 另算）。
-    func doneBytes() -> UInt64 { doneBytes }
+    func completedBytes() -> UInt64 { doneBytes }
 
     /// 已完成块索引（节流进度事件用：不传会把 UI 里的已完成集合清掉）。
     func completedIndices() -> [Int] { completed.sorted() }
@@ -578,7 +578,7 @@ struct DownloadRunner: @unchecked Sendable {
                 let now = Date()
                 if now.timeIntervalSince(lastYield) >= 0.25 {
                     lastYield = now
-                    let base = await queue.doneBytes()
+                    let base = await queue.completedBytes()
                     let doneList = await queue.completedIndices()
                     let (speed, eta) = await tracker.note(
                         bytes: pendingBytes, doneBytes: base + chunkWritten,

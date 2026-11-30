@@ -683,7 +683,7 @@ final class XpanClient {
     ///   调用方据此报上传进度，进度按字节流推进，不再等整片传完才跳。
     ///   为 nil 时走原来的 upload(for:fromFile:)（无进度回调）。
     func superfile2(path: String, uploadId: String, partseq: Int, data: Data,
-                    onProgress: (@Sendable (Int64, Int64) -> Void)? = nil) async throws {
+                    onProgress: (@escaping @Sendable (Int64, Int64) -> Void)? = nil) async throws {
         let timeout = Self.uploadTimeout(forByteCount: data.count)
         let sizeText = fmtSize(UInt64(data.count))
         func fail(_ httpDesc: String, _ reason: String) -> Fail {
