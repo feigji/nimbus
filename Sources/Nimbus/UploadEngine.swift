@@ -961,7 +961,7 @@ final class UploadEngine: ObservableObject {
     }
 
     nonisolated static func defaultUploader(path: String, uploadId: String, partseq: Int, data: Data, session: URLSession?,
-                                            onProgress: (@escaping @Sendable (Int64, Int64) -> Void)? = nil) async throws {
+                                            onProgress: @escaping (@Sendable (Int64, Int64) -> Void)? = nil) async throws {
         guard let token = LocalStore.loadToken(), !token.isEmpty else {
             throw Fail("尚未授权全盘 API（请到设置页粘贴 access_token）")
         }
