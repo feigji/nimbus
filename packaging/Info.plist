@@ -9,9 +9,9 @@
 	<key>CFBundleIdentifier</key>
 	<string>ai.muse.bdpangui</string>
 	<key>CFBundleVersion</key>
-	<string>0.5.5</string>
+	<string>0.5.6</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.5.5</string>
+	<string>0.5.6</string>
 	<key>CFBundleExecutable</key>
 	<string>Nimbus</string>
 	<key>CFBundleIconFile</key>

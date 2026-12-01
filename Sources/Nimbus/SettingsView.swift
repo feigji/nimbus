@@ -99,30 +99,40 @@ struct SettingsView: View {
     /// 当前播放缓存大小（设置页“播放缓存”行显示；进页与清理后刷新）。
     @State private var streamCacheSize: UInt64 = 0
 
-    /// 清理反馈（v0.5.5）：v0.5.4 的胶囊提示突然出现、停 2.6 秒才
-    /// 消失，用户觉得不够优雅——改成进场 0.2 秒淡入 + 轻微放大上浮、
-    /// 总共可见 1.8 秒、退场 0.25 秒淡出。文案一字不动，不留常驻小字。
-    @State private var clearToast: String? = nil
-    @State private var clearToastGen = 0
+    /// 清理反馈（v0.5.6，用户 2026-12-01 从对比页选了“卡片轻 pulse +
+    /// 数字自己动”）：v0.5.5 的玻璃胶囊提示整个拿掉，不再弹任何提示，
+    /// 也不留常驻小字。反馈只在原地：整张设置卡轻亮一下（0.2 秒亮起、
+    /// 0.45 秒时开始 0.25 秒淡回），被清的数字从旧值淡变到新值，数字
+    /// 旁边打个小勾，约 1.2 秒后淡出。按钮仍短暂显示“✓ 已清除”。
+    @State private var cardPulse = false
+    @State private var clearPulseGen = 0
+    @State private var streamNumCheck = false
+    @State private var logsNumCheck = false
     @State private var streamClearFlash = false
     @State private var logsClearFlash = false
 
-    /// 显示一次清理反馈：胶囊提示 + 对应按钮短暂变“✓ 已清除”，
-    /// 进场 0.2 秒（淡入 + 轻微放大上浮），共可见 1.8 秒，退场
-    /// 0.25 秒淡出。gen 守门：连续点两次时，旧的那次定时到了
-    /// 也不能把新的提示清掉。
-    private func showClearToast(_ msg: String, button: String) {
-        clearToastGen += 1
-        let gen = clearToastGen
+    /// 显示一次清理反馈：卡片轻 pulse + 数字淡变 + 数字旁小勾 +
+    /// 按钮短暂变“✓ 已清除”。gen 守门：连续点两次时，旧的那次定时
+    /// 到了也不能把新的反馈清掉。
+    private func showClearFeedback(button: String) {
+        clearPulseGen += 1
+        let gen = clearPulseGen
         withAnimation(.easeOut(duration: 0.2)) {
-            clearToast = msg
-            if button == "stream" { streamClearFlash = true } else { logsClearFlash = true }
+            cardPulse = true
+            if button == "stream" { streamNumCheck = true; streamClearFlash = true }
+            else { logsNumCheck = true; logsClearFlash = true }
         }
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 1_800_000_000)
-            guard gen == clearToastGen else { return }
-            withAnimation(.easeOut(duration: 0.25)) {
-                clearToast = nil
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard gen == clearPulseGen else { return }
+            withAnimation(.easeInOut(duration: 0.25)) { cardPulse = false }
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard gen == clearPulseGen else { return }
+            withAnimation(.easeOut(duration: 0.3)) {
+                streamNumCheck = false
+                logsNumCheck = false
                 streamClearFlash = false
                 logsClearFlash = false
             }
@@ -191,7 +201,10 @@ struct SettingsView: View {
                         SegControl(labels: ["1 MB", "2 MB", "4 MB", "8 MB"], selection: downloadChunkSizeSel)
                     }
                     Divider().opacity(0.4)
-                    settingRow(title: "播放缓存", desc: "当前 \(fmtSize(streamCacheSize)) · 上限 \(state.streamCacheCapGB) GB") {
+                    settingRow(title: "播放缓存",
+                               desc: "当前 \(fmtSize(streamCacheSize))",
+                               descTail: " · 上限 \(state.streamCacheCapGB) GB",
+                               descCheck: streamNumCheck, animateDesc: true) {
                         HStack(spacing: 10) {
                             SegControl(labels: ["1 GB", "2 GB", "4 GB"], selection: streamCacheCapSel)
                             GhostButton(title: streamClearFlash ? "✓ 已清除" : "清除") {
@@ -201,7 +214,8 @@ struct SettingsView: View {
                     }
                     Divider().opacity(0.4)
                     settingRow(title: "数据目录",
-                               desc: "\(LocalStore.appSupportDir().path) · 当前 \(fmtSize(state.dataSize))") {
+                               desc: "\(LocalStore.appSupportDir().path) · 当前 \(fmtSize(state.dataSize))",
+                               descCheck: logsNumCheck, animateDesc: true) {
                         HStack(spacing: 10) {
                             GhostButton(title: "在 Finder 中打开") {
                                 NSWorkspace.shared.open(LocalStore.appSupportDir())
@@ -210,39 +224,6 @@ struct SettingsView: View {
                                 clearCacheAndLogs()
                             }
                         }
-                    }
-                    // 清理反馈（v0.5.5）：玻璃胶囊提示，进场 0.2 秒淡入 +
-                    // 轻微放大上浮，共可见 1.8 秒，退场 0.25 秒淡出，不留
-                    // 常驻小字；深底白字、浅底黑字，三个主题都看得清。
-                    // 点清除后一定显示结果，数字也立刻刷新。
-                    if let toast = clearToast {
-                        Text(toast)
-                            .font(.system(size: 12.5))
-                            .foregroundColor(state.dark ? .white : state.pal.text)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .background(
-                                Capsule()
-                                    .fill(state.dark
-                                          ? Color.white.opacity(0.18)
-                                          : Color.white.opacity(0.88))
-                            )
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(
-                                        state.dark
-                                            ? Color.white.opacity(0.30)
-                                            : Color.black.opacity(0.10),
-                                        lineWidth: 1)
-                            )
-                            .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
-                            .padding(.top, 8)
-                            // 进场 0.2 秒淡入 + 从 0.96 放大到 1 + 上浮 4px，
-                            // 退场 0.25 秒淡出（showClearToast 里包着
-                            // withAnimation，transition 才会动起来）。
-                            .transition(.opacity
-                                .combined(with: .scale(scale: 0.96))
-                                .combined(with: .offset(y: 4)))
                     }
                     Divider().opacity(0.4)
                     settingRow(title: "开机时启动", desc: "登录 Mac 后自动打开 Nimbus") {
@@ -266,6 +247,9 @@ struct SettingsView: View {
                     }
                 }
                 .cardStyle(state.pal, padding: 20)
+                // 清理反馈（v0.5.6）：卡片轻 pulse——点清除后整张卡亮度
+                // 轻提 0.10 再淡回，showClearFeedback 里包着 withAnimation。
+                .brightness(cardPulse ? 0.10 : 0)
                 .contentShape(Rectangle())
                 .onHover { hoveredCard = $0 ? "prefs" : nil }
                 .hoverLift(hoveredCard == "prefs" && hoveredRow == nil)
@@ -389,21 +373,13 @@ struct SettingsView: View {
     /// 播完重开还能走缓存秒开）。不删 token.txt、不删 settings.json。
     /// v0.5.3：清之前先记大小，清完立刻刷两个数字并给反馈——
     /// 哪怕没什么可清，也要明确说出来，不能像死按键。
+    /// v0.5.6：反馈改成卡片轻 pulse + 数字淡变 + 数字旁小勾，
+    /// 不再弹胶囊提示；没什么可清时也一样亮一下、打个勾。
     private func clearStreamCache() {
         let playing = Set(state.streamPlayer.playing.map { $0.fsId })
-        let before = LocalStore.streamCacheSize()
         StreamCache.clearAll(except: playing)
         refreshSizes()
-        let freed = before > streamCacheSize ? before - streamCacheSize : 0
-        if freed > 0 {
-            showClearToast(playing.isEmpty
-                ? "已清除播放缓存 \(fmtSize(freed))，当前 \(fmtSize(streamCacheSize))"
-                : "已清除播放缓存 \(fmtSize(freed))，当前 \(fmtSize(streamCacheSize))（正在播放的已保留）", button: "stream")
-        } else if !playing.isEmpty {
-            showClearToast("已清理，正在播放的缓存已保留（当前 \(fmtSize(streamCacheSize))）", button: "stream")
-        } else {
-            showClearToast("已清理，播放缓存本来就是空的", button: "stream")
-        }
+        showClearFeedback(button: "stream")
     }
 
     /// 清理缓存与日志：清 Cache/ 与 Logs/ 的全部内容，再删已完成任务
@@ -412,7 +388,8 @@ struct SettingsView: View {
     /// 只清 Cache/ 与 Logs/，不碰播放缓存（StreamCache/）——
     /// 播放缓存用上面那行的“清除”。v0.5.3：之前这里只刷了数据目录
     /// 的数字，没刷播放缓存的数字，两个数会各说各话；现在两个都刷，
-    /// 并且一定给反馈。
+    /// 并且一定给反馈。v0.5.6：反馈改成卡片轻 pulse + 数字淡变 +
+    /// 数字旁小勾，不再弹胶囊提示。
     private func clearCacheAndLogs() {
         let keeping = Set(
             state.transferEngine.tasks
@@ -422,14 +399,10 @@ struct SettingsView: View {
                 .filter { [.active, .paused, .failed].contains($0.status) }
                 .compactMap { $0.saveURL.map { UploadStateFile.stateFileURL(for: $0) } }
         )
-        let before = LocalStore.dataSize()
         LocalStore.clearCacheAndLogs()
         LocalStore.removeOrphanedTransferStates(keeping: keeping)
         refreshSizes()
-        let freed = before > state.dataSize ? before - state.dataSize : 0
-        showClearToast(freed > 0
-            ? "已清理缓存与日志，共释放 \(fmtSize(freed))（播放缓存不受影响）"
-            : "已清理，缓存与日志本来就是空的（播放缓存不受影响）", button: "logs")
+        showClearFeedback(button: "logs")
     }
 
     private func pickDownloadDir() {
@@ -470,15 +443,38 @@ struct SettingsView: View {
     }
 
     private func settingRow<Content: View>(title: String, desc: String,
+                                           descTail: String = "",
+                                           descCheck: Bool = false,
+                                           animateDesc: Bool = false,
                                            @ViewBuilder control: () -> Content) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.system(size: 14.5))
                     .foregroundColor(state.pal.text)
-                Text(desc)
-                    .font(.system(size: 12.5))
-                    .foregroundColor(state.pal.faint)
+                HStack(spacing: 0) {
+                    Text(desc)
+                        .font(.system(size: 12.5))
+                        .foregroundColor(state.pal.faint)
+                        // 数字淡变（v0.5.6）：清理后数字从旧值过渡到新值，
+                        // 不直接跳变；只对传了 animateDesc 的两行开，
+                        // 别让毛玻璃滑杆那行的百分比也跟着排队动画。
+                        .contentTransition(.numericText())
+                        .animation(animateDesc ? .easeInOut(duration: 0.35) : nil, value: desc)
+                    // 数字旁的小勾（v0.5.6）：清理后淡入 + 轻微放大，
+                    // 约 1.2 秒后淡出；颜色跟正文走，不用绿色。
+                    if descCheck {
+                        Text(" ✓")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundColor(state.pal.text)
+                            .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                    }
+                    if !descTail.isEmpty {
+                        Text(descTail)
+                            .font(.system(size: 12.5))
+                            .foregroundColor(state.pal.faint)
+                    }
+                }
             }
             Spacer()
             control()
