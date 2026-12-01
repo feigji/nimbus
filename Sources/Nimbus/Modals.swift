@@ -14,10 +14,10 @@ struct ModalsOverlay: View {
     var body: some View {
         ZStack {
             if anyOpen {
-                // v0.5.7 更正（用户 2026-12-01 10:28 点选确认：周围 0px、
-                // 弹窗 12% / 3px、饱和 100%，不要 v0.5.6 的 iPad 版）：
-                // 遮罩就是一层清——不模糊（0px）、不加饱和、不压暗，
-                // 背景直接透上来、保持锐利。
+                // v0.5.8（用户 2026-12-01 10:40 点选确认：周围 0px、
+                // 弹窗 12% / 20px、饱和 100%）：遮罩就是一层清——不模糊
+                // （0px）、不加饱和、不压暗，背景直接透上来、保持锐利。
+                // v0.5.7 的 3px 目标已由 20px 取代，遮罩本身不变。
                 Color.clear
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
@@ -100,13 +100,13 @@ private struct ModalCard<Content: View>: View {
         }
         .padding(22)
         .frame(width: width)
-        // v0.5.7 更正（用户 2026-12-01 10:28 点选确认：周围 0px、弹窗
-        // 12% / 3px、饱和 100%，不要 v0.5.6 的 iPad 版 10px / 38% /
-        // 22px / 160%）：弹窗本身白底 12% 平铺 + 顶部亮面，1px 半透明
-        // 亮边（上边最亮、往下渐暗）+ 顶部亮线，阴影很轻。3px 自身模糊：
-        // SwiftUI 不直接给背景模糊半径，最轻的原生 material（ultraThin）
-        // 也约 10px、会超调，所以不铺 material，用纯 12% 平铺贴近 3px
-        // （几乎不糊）；饱和 100% 不加。字仍走各主题调色板，可读性不变。
+        // v0.5.8（用户 2026-12-01 10:40 点选确认：周围 0px、弹窗
+        // 12% / 20px、饱和 100%，缓存清除已确认没问题、不改）：弹窗
+        // 本身白底 12% 平铺 + 顶部亮面，自身模糊 20px——用最接近的原
+        // 生 material（thinMaterial，约 22px，贴近 20px 目标），饱和
+        // 100% 只作用在模糊层上（.saturation(1.0) 即不加）、不动文字；
+        // 1px 半透明亮边（上边最亮、往下渐暗）+ 顶部亮线，阴影很轻。
+        // 字仍走各主题调色板，可读性不变。
         .background(
             ZStack {
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -115,6 +115,11 @@ private struct ModalCard<Content: View>: View {
                                startPoint: .top, endPoint: .center)
             }
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        )
+        .background(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(.thinMaterial)
+                .saturation(1.0)
         )
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
             .strokeBorder(

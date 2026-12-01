@@ -244,11 +244,11 @@ struct GlassActionBar: View {
     /// 不是胶囊），三个主题统一。
     private var barRadius: CGFloat { 20 }
 
-    /// v0.5.7 更正（用户 2026-12-01 10:28 点选确认：周围 0px、弹窗
-    /// 12% / 3px、饱和 100%，不要 v0.5.6 的 iPad 版）：三个主题都用这
-    /// 套——白底 12% 平铺 + 顶部亮面；3px 自身模糊：SwiftUI 最轻的原生
-    /// material 也约 10px、会超调，所以不铺 material，用纯 12% 平铺
-    /// 贴近 3px（几乎不糊）；饱和 100% 不加。
+    /// v0.5.8（用户 2026-12-01 10:40 点选确认：周围 0px、弹窗
+    /// 12% / 20px、饱和 100%，缓存清除已确认没问题、不改）：三个主题
+    /// 都用这套——白底 12% 平铺 + 顶部亮面；自身模糊 20px，用最接近
+    /// 的原生 material（thinMaterial，约 22px，贴近 20px 目标），饱和
+    /// 100% 只作用在模糊层上、不动文字。
     private var tunedFill: Color { Color.white.opacity(0.12) }
     /// 玻璃版描边：1px 半透明亮边，上边最亮、往下渐暗，三个主题统一。
     private var tunedBorderColors: [Color] {
@@ -315,10 +315,10 @@ struct GlassActionBar: View {
             .onHover { closeHovered = $0 }
             .animation(.easeOut(duration: 0.18), value: closeHovered)
         }
-        // v0.5.7 更正：三个主题都用白底 12% + 顶部亮面，不铺 material
-        // （最轻也约 10px，会超调 3px 目标）、不加饱和；圆角三个主题
-        // 统一 20；内边距在设计稿 8/20/8/10 基础上放大一档：12/24/12/14
-        // （见本 struct 顶部注释）。
+        // v0.5.8：三个主题都用白底 12% + 顶部亮面 + 自身模糊 20px
+        // （thinMaterial，约 22px，饱和 100% 只加在模糊层上），圆角
+        // 三个主题统一 20；内边距在设计稿 8/20/8/10 基础上放大一档：
+        // 12/24/12/14（见本 struct 顶部注释）。
         .padding(EdgeInsets(top: 12, leading: 24, bottom: 12, trailing: 14))
         .background(
             ZStack {
@@ -327,6 +327,11 @@ struct GlassActionBar: View {
                                startPoint: .top, endPoint: .center)
             }
             .clipShape(RoundedRectangle(cornerRadius: barRadius, style: .continuous))
+        )
+        .background(
+            RoundedRectangle(cornerRadius: barRadius, style: .continuous)
+                .fill(.thinMaterial)
+                .saturation(1.0)
         )
         .overlay(
             RoundedRectangle(cornerRadius: barRadius, style: .continuous)
