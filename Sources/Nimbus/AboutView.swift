@@ -105,6 +105,7 @@ struct AboutView: View {
                         .foregroundColor(state.pal.text)
                         .padding(.bottom, 12)
                     changelogSection(version: "v0.5.6", date: "2026-12-01", items: [
+                        "弹窗与操作条全部换成 iPad 版玻璃：遮罩轻模糊（约 10px）+ 饱和 160%，壁纸颜色和文件行还认得出来；弹窗本身白底 38% + 自己模糊约 22px，壁纸颜色透进来、亮而不脏；1px 半透明白边 + 顶部亮线，阴影很轻。三个主题统一。",
                         "清理反馈换成卡片轻 pulse + 数字自己动：玻璃胶囊提示整个拿掉，不再弹任何提示；点清除后整张设置卡轻亮一下，被清的数字从旧值淡变到新值，数字旁边打个小勾、约 1.2 秒后淡出，按钮仍短暂显示“✓ 已清除”，不留常驻小字。",
                     ])
                     changelogSection(version: "v0.5.5", date: "2026-12-01", items: [

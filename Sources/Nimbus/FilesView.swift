@@ -244,26 +244,25 @@ struct GlassActionBar: View {
     /// 不是胶囊），三个主题统一。
     private var barRadius: CGFloat { 20 }
 
-    /// v0.5.5（用户调参：白底 12% / 模糊 0px / 饱和 100%，不要模糊
-    /// 背景）：三个主题都用这套——白底 12% 平铺，不铺 ultraThinMaterial，
-    /// 不做饱和提升。v0.5.4 只改透明主题，深色 .hudWindow 配方、浅色
-    // G 方案都在 v0.5.5 里换掉。
-    private var tunedFill: Color { Color.white.opacity(0.12) }
-    /// 玻璃版描边：极薄亮边，上边最亮、往下渐暗，三个主题统一。
-    /// v0.5.5：深色 .hudWindow 配方、浅色 G 方案的描边都不再用。
+    /// v0.5.6 iPad 版玻璃（用户 2026-12-01 10:02，取代 v0.5.4/v0.5.5
+    /// “不要模糊背景”）：三个主题都用这套——白底 38% 平铺 + 自己模糊
+    /// 约 22px（thinMaterial）+ 饱和 160% 只加在模糊层上，壁纸颜色透
+    /// 进来、亮而不脏；遮罩那层是另外的轻模糊（约 10px，见 Modals）。
+    private var tunedFill: Color { Color.white.opacity(0.38) }
+    /// 玻璃版描边：1px 半透明亮边，上边最亮、往下渐暗，三个主题统一。
     private var tunedBorderColors: [Color] {
         [Color.white.opacity(0.90), Color.white.opacity(0.50), Color.white.opacity(0.30)]
     }
 
-    /// 玻璃版阴影比原版轻一档，三个主题统一（深色稍重一档）。
+    /// 玻璃版阴影：iPad 玻璃那层很轻，三个主题统一（深色稍重一档）。
     private var shadowOpacity: Double {
-        return state.dark ? 0.28 : 0.16
+        return state.dark ? 0.20 : 0.10
     }
     private var shadowRadius: CGFloat {
-        return state.dark ? 18 : 16
+        return state.dark ? 14 : 12
     }
     private var shadowY: CGFloat {
-        return state.dark ? 8 : 6
+        return state.dark ? 6 : 5
     }
 
     var body: some View {
@@ -315,11 +314,10 @@ struct GlassActionBar: View {
             .onHover { closeHovered = $0 }
             .animation(.easeOut(duration: 0.18), value: closeHovered)
         }
-        // v0.5.5：三个主题都用调参后的 12% 白底 + 顶部亮面，不铺
-        // ultraThinMaterial、不做饱和提升，背景锐利透上来；深色
-        // .hudWindow 配方、浅色 G 方案（只靠 ultraThinMaterial +
-        // 一丝白亮面）都不再用。圆角三个主题统一 20；内边距在设计稿
-        // 8/20/8/10 基础上放大一档：12/24/12/14（见本 struct 顶部注释）。
+        // v0.5.6 iPad 版玻璃：三个主题都用白底 38% + 顶部亮面 +
+        // 自己模糊约 22px（thinMaterial，饱和 160% 只加在模糊层上），
+        // 圆角三个主题统一 20；内边距在设计稿 8/20/8/10 基础上放大
+        // 一档：12/24/12/14（见本 struct 顶部注释）。
         .padding(EdgeInsets(top: 12, leading: 24, bottom: 12, trailing: 14))
         .background(
             ZStack {
@@ -328,6 +326,11 @@ struct GlassActionBar: View {
                                startPoint: .top, endPoint: .center)
             }
             .clipShape(RoundedRectangle(cornerRadius: barRadius, style: .continuous))
+        )
+        .background(
+            RoundedRectangle(cornerRadius: barRadius, style: .continuous)
+                .fill(.thinMaterial)
+                .saturation(1.6)
         )
         .overlay(
             RoundedRectangle(cornerRadius: barRadius, style: .continuous)
