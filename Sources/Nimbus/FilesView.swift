@@ -240,50 +240,30 @@ struct GlassActionBar: View {
     /// 以当前列表里真实可见的选中为准（不用 fSelected.count，见 FilesView.pruneStaleSelection）。
     private var single: Bool { state.selectedEntries().count == 1 }
 
-    /// 透明主题用玻璃版（对比页定稿）：圆角 20（程序坞式圆角矩形，
-    /// 不是胶囊）；其余主题保持胶囊 999。
-    private var barRadius: CGFloat { state.theme == .transparent ? 20 : 999 }
+    /// 玻璃版（对比页定稿 + 用户调参）：圆角 20（程序坞式圆角矩形，
+    /// 不是胶囊），三个主题统一。
+    private var barRadius: CGFloat { 20 }
 
-    /// v0.5.4（用户调参：白底 12% / 模糊 0px / 饱和 100%，不要模糊
-    /// 背景）：只改透明主题——白底 12% 平铺，不铺 ultraThinMaterial，
-    /// 不做饱和提升。浅色恢复 v0.5.0 的 G 方案，深色恢复 .hudWindow
-    /// 配方，两个主题一字不动。
+    /// v0.5.5（用户调参：白底 12% / 模糊 0px / 饱和 100%，不要模糊
+    /// 背景）：三个主题都用这套——白底 12% 平铺，不铺 ultraThinMaterial，
+    /// 不做饱和提升。v0.5.4 只改透明主题，深色 .hudWindow 配方、浅色
+    // G 方案都在 v0.5.5 里换掉。
     private var tunedFill: Color { Color.white.opacity(0.12) }
-    /// 透明主题细亮边：上边最亮、往下渐暗（极薄亮边，上边更亮）。
+    /// 玻璃版描边：极薄亮边，上边最亮、往下渐暗，三个主题统一。
+    /// v0.5.5：深色 .hudWindow 配方、浅色 G 方案的描边都不再用。
     private var tunedBorderColors: [Color] {
         [Color.white.opacity(0.90), Color.white.opacity(0.50), Color.white.opacity(0.30)]
     }
 
-    /// 玻璃版描边：极淡玻璃边（亮边从 G 方案的 .65 收到 .28，
-    /// 泛白就是它叠出来的）；其余主题保持原配方。
-    private var borderColors: [Color] {
-        if state.theme == .transparent {
-            state.dark
-                ? [Color.white.opacity(0.20), Color.white.opacity(0.12),
-                   Color.white.opacity(0.07)]
-                : [Color.white.opacity(0.28), Color.white.opacity(0.16),
-                   Color.white.opacity(0.08)]
-        } else if state.dark {
-            [Color.white.opacity(0.42), Color.white.opacity(0.22),
-             Color.white.opacity(0.10)]
-        } else {
-            [Color.white.opacity(0.65), Color.white.opacity(0.35),
-             Color.white.opacity(0.20)]
-        }
-    }
-
-    /// 玻璃版阴影比原版轻一档。
+    /// 玻璃版阴影比原版轻一档，三个主题统一（深色稍重一档）。
     private var shadowOpacity: Double {
-        if state.theme == .transparent { return state.dark ? 0.28 : 0.16 }
-        return state.dark ? 0.38 : 0.20
+        return state.dark ? 0.28 : 0.16
     }
     private var shadowRadius: CGFloat {
-        if state.theme == .transparent { return state.dark ? 18 : 16 }
-        return state.dark ? 21 : 24
+        return state.dark ? 18 : 16
     }
     private var shadowY: CGFloat {
-        if state.theme == .transparent { return state.dark ? 8 : 6 }
-        return state.dark ? 9 : 10
+        return state.dark ? 8 : 6
     }
 
     var body: some View {
@@ -335,41 +315,24 @@ struct GlassActionBar: View {
             .onHover { closeHovered = $0 }
             .animation(.easeOut(duration: 0.18), value: closeHovered)
         }
-        // v0.5.4：透明主题只用调参后的 12% 白底 + 顶部亮面，不铺
+        // v0.5.5：三个主题都用调参后的 12% 白底 + 顶部亮面，不铺
         // ultraThinMaterial、不做饱和提升，背景锐利透上来；深色
-        // 恢复 .hudWindow 配方，浅色恢复 v0.5.0 的 G 方案（全透明
-        // 玻璃：只靠 ultraThinMaterial + 一丝白亮面），两个主题原样不动。
-        // 圆角照设计稿是 999（胶囊），透明主题是 20；内边距在设计稿
+        // .hudWindow 配方、浅色 G 方案（只靠 ultraThinMaterial +
+        // 一丝白亮面）都不再用。圆角三个主题统一 20；内边距在设计稿
         // 8/20/8/10 基础上放大一档：12/24/12/14（见本 struct 顶部注释）。
         .padding(EdgeInsets(top: 12, leading: 24, bottom: 12, trailing: 14))
         .background(
             ZStack {
-                if state.theme == .transparent {
-                    tunedFill
-                    LinearGradient(colors: [Color.white.opacity(0.35), Color.white.opacity(0.0)],
-                                   startPoint: .top, endPoint: .center)
-                } else if state.dark {
-                    GlassBackground()
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.13), Color.white.opacity(0.045),
-                                 Color.white.opacity(0.07)],
-                        startPoint: .top, endPoint: .bottom)
-                } else {
-                    // G 方案（v0.5.0 原样）：全透明玻璃——不用 .hudWindow
-                    //（它自带深色底，会把条子染暗），只靠 ultraThinMaterial
-                    // 的模糊 + 一丝白亮面成形；可读性全靠近黑的字，删除仍是红色。
-                    Color.clear.background(.ultraThinMaterial)
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.05), Color.white.opacity(0.0)],
-                        startPoint: .top, endPoint: .bottom)
-                }
+                tunedFill
+                LinearGradient(colors: [Color.white.opacity(0.35), Color.white.opacity(0.0)],
+                               startPoint: .top, endPoint: .center)
             }
             .clipShape(RoundedRectangle(cornerRadius: barRadius, style: .continuous))
         )
         .overlay(
             RoundedRectangle(cornerRadius: barRadius, style: .continuous)
                 .strokeBorder(
-                    LinearGradient(colors: state.theme == .transparent ? tunedBorderColors : borderColors,
+                    LinearGradient(colors: tunedBorderColors,
                         startPoint: .top, endPoint: .bottom),
                     lineWidth: 1)
         )

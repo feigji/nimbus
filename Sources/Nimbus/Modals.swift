@@ -14,24 +14,15 @@ struct ModalsOverlay: View {
     var body: some View {
         ZStack {
             if anyOpen {
-                // v0.5.4（用户 2026-12-01 调参：周围 1px · 弹窗 12% / 0px ·
-                // 饱和 100%，不要模糊背景的方法）：透明主题遮罩就是一层
-                // 清的——不铺毛玻璃、不压暗，背景保持锐利、直接透上来，
-                // 只有弹窗本身那 12% 的白 + 细亮边成形。深色、浅色主题
-                // 恢复 v0.5.0 的深色压暗遮罩（0.55），一字不动。
-                if state.theme == .transparent {
-                    Color.clear
-                        .ignoresSafeArea()
-                        .contentShape(Rectangle())
-                        .transition(.opacity)
-                        .onTapGesture { closeTop() }
-                } else {
-                    Color(red: 5 / 255, green: 4 / 255, blue: 10 / 255)
-                        .opacity(0.55)
-                        .ignoresSafeArea()
-                        .transition(.opacity)
-                        .onTapGesture { closeTop() }
-                }
+                // v0.5.5（用户 2026-12-01：透明主题那套玻璃就是这个样子，
+                // 深色、浅色也全部换成这个风格）：遮罩三个主题都是一层清
+                // 的——不铺毛玻璃、不压暗，背景保持锐利、直接透上来，
+                // 只有弹窗本身那 12% 的白 + 细亮边成形。
+                Color.clear
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .transition(.opacity)
+                    .onTapGesture { closeTop() }
 
                 if state.shareModal.open {
                     ShareModalView()
@@ -109,37 +100,28 @@ private struct ModalCard<Content: View>: View {
         }
         .padding(22)
         .frame(width: width)
-        // v0.5.4（用户调参：弹窗白底 12% / 模糊 0px / 饱和 100%，
-        // 不要模糊背景）：只改透明主题——白底 12% 平铺，不铺
-        // ultraThinMaterial、不做饱和提升，亮靠顶部亮面 + 极薄
-        // 亮边，阴影只留柔和一档，背景从 12% 的白里锐利地透上来。
-        // 深色、浅色主题恢复 v0.5.0 原样（pal.modal 白底/深底 +
-        // pal.stroke 描边 + 0.5/30px 阴影），一字不动。
+        // v0.5.5（用户 2026-12-01：深色、浅色也全部换成透明主题那套
+        // 玻璃）：三个主题都用调参后的 12% 白底 + 顶部亮面 + 极薄亮边，
+        // 不铺 ultraThinMaterial、不做饱和提升，阴影只留柔和一档，背景
+        // 从 12% 的白里锐利地透上来。字仍走各主题调色板（深色白字、浅色
+        // 黑字），可读性不变。v0.5.0 的 pal.modal 白底/深底 + pal.stroke
+        // 描边 + 0.5/30px 阴影不再用。
         .background(
             ZStack {
-                if state.theme == .transparent {
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(Color.white.opacity(0.12))
-                    LinearGradient(colors: [Color.white.opacity(0.35), Color.white.opacity(0.0)],
-                                   startPoint: .top, endPoint: .center)
-                } else {
-                    RoundedRectangle(cornerRadius: 22, style: .continuous).fill(state.pal.modal)
-                }
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(Color.white.opacity(0.12))
+                LinearGradient(colors: [Color.white.opacity(0.35), Color.white.opacity(0.0)],
+                               startPoint: .top, endPoint: .center)
             }
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         )
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
             .strokeBorder(
-                state.theme == .transparent
-                    ? LinearGradient(
-                        colors: [Color.white.opacity(0.85), Color.white.opacity(0.45), Color.white.opacity(0.30)],
-                        startPoint: .top, endPoint: .bottom)
-                    : LinearGradient(colors: [state.pal.stroke],
-                                     startPoint: .top, endPoint: .bottom),
+                LinearGradient(
+                    colors: [Color.white.opacity(0.85), Color.white.opacity(0.45), Color.white.opacity(0.30)],
+                    startPoint: .top, endPoint: .bottom),
                 lineWidth: 1))
-        .shadow(color: .black.opacity(state.theme == .transparent ? 0.16 : 0.5),
-                radius: state.theme == .transparent ? 14 : 30,
-                y: state.theme == .transparent ? 8 : 18)
+        .shadow(color: .black.opacity(0.16), radius: 14, y: 8)
     }
 }
 

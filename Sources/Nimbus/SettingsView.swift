@@ -99,24 +99,27 @@ struct SettingsView: View {
     /// 当前播放缓存大小（设置页“播放缓存”行显示；进页与清理后刷新）。
     @State private var streamCacheSize: UInt64 = 0
 
-    /// 清理反馈（v0.5.4）：v0.5.3 的常驻绿色小字不优雅、还不消失，
-    /// 改成对比页的设计——点的那个按钮短暂显示“✓ 已清除”，数字
-    /// 当场更新，再加一个玻璃胶囊提示，2.6 秒后自己消失，不留字。
+    /// 清理反馈（v0.5.5）：v0.5.4 的胶囊提示突然出现、停 2.6 秒才
+    /// 消失，用户觉得不够优雅——改成进场 0.2 秒淡入 + 轻微放大上浮、
+    /// 总共可见 1.8 秒、退场 0.25 秒淡出。文案一字不动，不留常驻小字。
     @State private var clearToast: String? = nil
     @State private var clearToastGen = 0
     @State private var streamClearFlash = false
     @State private var logsClearFlash = false
 
     /// 显示一次清理反馈：胶囊提示 + 对应按钮短暂变“✓ 已清除”，
-    /// 2.6 秒后两者一起消失。gen 守门：连续点两次时，旧的那次
-    /// 定时到了也不能把新的提示清掉。
+    /// 进场 0.2 秒（淡入 + 轻微放大上浮），共可见 1.8 秒，退场
+    /// 0.25 秒淡出。gen 守门：连续点两次时，旧的那次定时到了
+    /// 也不能把新的提示清掉。
     private func showClearToast(_ msg: String, button: String) {
         clearToastGen += 1
         let gen = clearToastGen
-        clearToast = msg
-        if button == "stream" { streamClearFlash = true } else { logsClearFlash = true }
+        withAnimation(.easeOut(duration: 0.2)) {
+            clearToast = msg
+            if button == "stream" { streamClearFlash = true } else { logsClearFlash = true }
+        }
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
             guard gen == clearToastGen else { return }
             withAnimation(.easeOut(duration: 0.25)) {
                 clearToast = nil
@@ -208,9 +211,10 @@ struct SettingsView: View {
                             }
                         }
                     }
-                    // 清理反馈（v0.5.4）：玻璃胶囊提示，2.6 秒后自己
-                    // 消失，不留常驻小字；深底白字、浅底黑字，三个主题
-                    // 都看得清。点清除后一定显示结果，数字也立刻刷新。
+                    // 清理反馈（v0.5.5）：玻璃胶囊提示，进场 0.2 秒淡入 +
+                    // 轻微放大上浮，共可见 1.8 秒，退场 0.25 秒淡出，不留
+                    // 常驻小字；深底白字、浅底黑字，三个主题都看得清。
+                    // 点清除后一定显示结果，数字也立刻刷新。
                     if let toast = clearToast {
                         Text(toast)
                             .font(.system(size: 12.5))
@@ -233,7 +237,12 @@ struct SettingsView: View {
                             )
                             .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
                             .padding(.top, 8)
-                            .transition(.opacity)
+                            // 进场 0.2 秒淡入 + 从 0.96 放大到 1 + 上浮 4px，
+                            // 退场 0.25 秒淡出（showClearToast 里包着
+                            // withAnimation，transition 才会动起来）。
+                            .transition(.opacity
+                                .combined(with: .scale(scale: 0.96))
+                                .combined(with: .offset(y: 4)))
                     }
                     Divider().opacity(0.4)
                     settingRow(title: "开机时启动", desc: "登录 Mac 后自动打开 Nimbus") {
