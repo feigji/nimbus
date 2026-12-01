@@ -244,18 +244,13 @@ struct GlassActionBar: View {
     /// 不是胶囊）；其余主题保持胶囊 999。
     private var barRadius: CGFloat { state.theme == .transparent ? 20 : 999 }
 
-    /// Liquid Glass（v0.5.1，对比页定稿）：浅色与透明主题用；深色主题保持原配方不动。
-    private var useLiquidGlass: Bool { state.theme != .dark }
-    /// 液态玻璃乳白底：浅色 0.70→0.50，透明 0.42→0.22（对比页 Liquid Glass 版参数）。
-    private var liquidFill: [Color] {
-        if state.theme == .light {
-            [Color.white.opacity(0.70), Color.white.opacity(0.50)]
-        } else {
-            [Color.white.opacity(0.42), Color.white.opacity(0.22)]
-        }
-    }
-    /// 液态玻璃亮边：上边最亮、往下渐暗（极薄亮边，上边更亮）。
-    private var liquidBorderColors: [Color] {
+    /// v0.5.4（用户调参：白底 12% / 模糊 0px / 饱和 100%，不要模糊
+    /// 背景）：只改透明主题——白底 12% 平铺，不铺 ultraThinMaterial，
+    /// 不做饱和提升。浅色恢复 v0.5.0 的 G 方案，深色恢复 .hudWindow
+    /// 配方，两个主题一字不动。
+    private var tunedFill: Color { Color.white.opacity(0.12) }
+    /// 透明主题细亮边：上边最亮、往下渐暗（极薄亮边，上边更亮）。
+    private var tunedBorderColors: [Color] {
         [Color.white.opacity(0.90), Color.white.opacity(0.50), Color.white.opacity(0.30)]
     }
 
@@ -340,36 +335,32 @@ struct GlassActionBar: View {
             .onHover { closeHovered = $0 }
             .animation(.easeOut(duration: 0.18), value: closeHovered)
         }
-        // 液态玻璃材质（照设计稿 .glassbar，旧版只是半透明 NSVisualEffectView）：
-        // 深色：底是 .hudWindow 毛玻璃，上叠一层纵向渐变（白 .13 → .045 → .07，
-        // 顶亮底暗，玻璃的“透亮”感就靠它）+ 上亮下暗的渐变描边（顶 .42、
-        // 底 .10，照设计稿 border-top/bottom-color）。圆角照设计稿是 999
-        // （胶囊），不是 22；内边距在设计稿 8/20/8/10 基础上放大一档：
-        // 12/24/12/14（见本 struct 顶部注释）。
-        // 浅色主题分支（2026-11-30 用户反馈）：这套配方是按深色底做的，
-        // 白渐变 + 白描边 + 白字，浅色底上白贴白，条子几乎看不见。
-        // v0.4.10 先改成深色玻璃条，用户觉得深色突兀；对比页定稿改用
-        // G 方案：全透明玻璃——浅色时不铺任何底色，只靠 ultraThinMaterial
-        // 的模糊 + 一丝白亮面成形（跟窗口顶部红绿灯那条完全透明的风格
-        // 一样），可读性全靠近黑的字（删除仍是红色），描边用更亮的白。
+        // v0.5.4：透明主题只用调参后的 12% 白底 + 顶部亮面，不铺
+        // ultraThinMaterial、不做饱和提升，背景锐利透上来；深色
+        // 恢复 .hudWindow 配方，浅色恢复 v0.5.0 的 G 方案（全透明
+        // 玻璃：只靠 ultraThinMaterial + 一丝白亮面），两个主题原样不动。
+        // 圆角照设计稿是 999（胶囊），透明主题是 20；内边距在设计稿
+        // 8/20/8/10 基础上放大一档：12/24/12/14（见本 struct 顶部注释）。
         .padding(EdgeInsets(top: 12, leading: 24, bottom: 12, trailing: 14))
         .background(
             ZStack {
-                if useLiquidGlass {
-                    // Liquid Glass（v0.5.1，对比页定稿）：半透明乳白液态玻璃，
-                    // 不是纯白卡也不是全透——真模糊 + 饱和度/亮度微微提上去，
-                    // 底下的内容隐隐透过来；顶部一道亮面模拟高光。
-                    // 浅色与透明主题用，深色主题保持 .hudWindow 配方不变。
-                    Color.clear.background(.ultraThinMaterial)
-                    LinearGradient(colors: liquidFill,
-                                   startPoint: .top, endPoint: .bottom)
+                if state.theme == .transparent {
+                    tunedFill
                     LinearGradient(colors: [Color.white.opacity(0.35), Color.white.opacity(0.0)],
                                    startPoint: .top, endPoint: .center)
-                } else {
+                } else if state.dark {
                     GlassBackground()
                     LinearGradient(
                         colors: [Color.white.opacity(0.13), Color.white.opacity(0.045),
                                  Color.white.opacity(0.07)],
+                        startPoint: .top, endPoint: .bottom)
+                } else {
+                    // G 方案（v0.5.0 原样）：全透明玻璃——不用 .hudWindow
+                    //（它自带深色底，会把条子染暗），只靠 ultraThinMaterial
+                    // 的模糊 + 一丝白亮面成形；可读性全靠近黑的字，删除仍是红色。
+                    Color.clear.background(.ultraThinMaterial)
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.05), Color.white.opacity(0.0)],
                         startPoint: .top, endPoint: .bottom)
                 }
             }
@@ -378,7 +369,7 @@ struct GlassActionBar: View {
         .overlay(
             RoundedRectangle(cornerRadius: barRadius, style: .continuous)
                 .strokeBorder(
-                    LinearGradient(colors: useLiquidGlass ? liquidBorderColors : borderColors,
+                    LinearGradient(colors: state.theme == .transparent ? tunedBorderColors : borderColors,
                         startPoint: .top, endPoint: .bottom),
                     lineWidth: 1)
         )

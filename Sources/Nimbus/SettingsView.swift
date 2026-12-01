@@ -99,9 +99,32 @@ struct SettingsView: View {
     /// 当前播放缓存大小（设置页“播放缓存”行显示；进页与清理后刷新）。
     @State private var streamCacheSize: UInt64 = 0
 
-    /// 清理操作的反馈文案（v0.5.3）：点“清除”/“清理缓存与日志”后
-    /// 一定要显示出来，不能像死按键一样没反应。
-    @State private var clearMsg = ""
+    /// 清理反馈（v0.5.4）：v0.5.3 的常驻绿色小字不优雅、还不消失，
+    /// 改成对比页的设计——点的那个按钮短暂显示“✓ 已清除”，数字
+    /// 当场更新，再加一个玻璃胶囊提示，2.6 秒后自己消失，不留字。
+    @State private var clearToast: String? = nil
+    @State private var clearToastGen = 0
+    @State private var streamClearFlash = false
+    @State private var logsClearFlash = false
+
+    /// 显示一次清理反馈：胶囊提示 + 对应按钮短暂变“✓ 已清除”，
+    /// 2.6 秒后两者一起消失。gen 守门：连续点两次时，旧的那次
+    /// 定时到了也不能把新的提示清掉。
+    private func showClearToast(_ msg: String, button: String) {
+        clearToastGen += 1
+        let gen = clearToastGen
+        clearToast = msg
+        if button == "stream" { streamClearFlash = true } else { logsClearFlash = true }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            guard gen == clearToastGen else { return }
+            withAnimation(.easeOut(duration: 0.25)) {
+                clearToast = nil
+                streamClearFlash = false
+                logsClearFlash = false
+            }
+        }
+    }
 
     /// 刷新两个数字（播放缓存 + 数据目录）：进设置页时调一次，
     /// 点清除后也调一次。数据目录总数本来就包含播放缓存
@@ -168,7 +191,7 @@ struct SettingsView: View {
                     settingRow(title: "播放缓存", desc: "当前 \(fmtSize(streamCacheSize)) · 上限 \(state.streamCacheCapGB) GB") {
                         HStack(spacing: 10) {
                             SegControl(labels: ["1 GB", "2 GB", "4 GB"], selection: streamCacheCapSel)
-                            GhostButton(title: "清除") {
+                            GhostButton(title: streamClearFlash ? "✓ 已清除" : "清除") {
                                 clearStreamCache()
                             }
                         }
@@ -180,19 +203,37 @@ struct SettingsView: View {
                             GhostButton(title: "在 Finder 中打开") {
                                 NSWorkspace.shared.open(LocalStore.appSupportDir())
                             }
-                            GhostButton(title: "清理缓存与日志") {
+                            GhostButton(title: logsClearFlash ? "✓ 已清除" : "清理缓存与日志") {
                                 clearCacheAndLogs()
                             }
                         }
                     }
-                    // 清理反馈（v0.5.3）：点清除后一定显示结果，数字也立刻
-                    // 刷新——“清除”只清播放缓存，“清理缓存与日志”只清
-                    // Cache/ 与 Logs/（+ 孤儿传输状态），两个按钮各清各的。
-                    if !clearMsg.isEmpty {
-                        Text(clearMsg)
+                    // 清理反馈（v0.5.4）：玻璃胶囊提示，2.6 秒后自己
+                    // 消失，不留常驻小字；深底白字、浅底黑字，三个主题
+                    // 都看得清。点清除后一定显示结果，数字也立刻刷新。
+                    if let toast = clearToast {
+                        Text(toast)
                             .font(.system(size: 12.5))
-                            .foregroundColor(state.pal.green)
+                            .foregroundColor(state.dark ? .white : state.pal.text)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(
+                                Capsule()
+                                    .fill(state.dark
+                                          ? Color.white.opacity(0.18)
+                                          : Color.white.opacity(0.88))
+                            )
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(
+                                        state.dark
+                                            ? Color.white.opacity(0.30)
+                                            : Color.black.opacity(0.10),
+                                        lineWidth: 1)
+                            )
+                            .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
                             .padding(.top, 8)
+                            .transition(.opacity)
                     }
                     Divider().opacity(0.4)
                     settingRow(title: "开机时启动", desc: "登录 Mac 后自动打开 Nimbus") {
@@ -346,13 +387,13 @@ struct SettingsView: View {
         refreshSizes()
         let freed = before > streamCacheSize ? before - streamCacheSize : 0
         if freed > 0 {
-            clearMsg = playing.isEmpty
+            showClearToast(playing.isEmpty
                 ? "已清除播放缓存 \(fmtSize(freed))，当前 \(fmtSize(streamCacheSize))"
-                : "已清除播放缓存 \(fmtSize(freed))，当前 \(fmtSize(streamCacheSize))（正在播放的已保留）"
+                : "已清除播放缓存 \(fmtSize(freed))，当前 \(fmtSize(streamCacheSize))（正在播放的已保留）", button: "stream")
         } else if !playing.isEmpty {
-            clearMsg = "已清理，正在播放的缓存已保留（当前 \(fmtSize(streamCacheSize))）"
+            showClearToast("已清理，正在播放的缓存已保留（当前 \(fmtSize(streamCacheSize))）", button: "stream")
         } else {
-            clearMsg = "已清理，播放缓存本来就是空的"
+            showClearToast("已清理，播放缓存本来就是空的", button: "stream")
         }
     }
 
@@ -377,9 +418,9 @@ struct SettingsView: View {
         LocalStore.removeOrphanedTransferStates(keeping: keeping)
         refreshSizes()
         let freed = before > state.dataSize ? before - state.dataSize : 0
-        clearMsg = freed > 0
+        showClearToast(freed > 0
             ? "已清理缓存与日志，共释放 \(fmtSize(freed))（播放缓存不受影响）"
-            : "已清理，缓存与日志本来就是空的（播放缓存不受影响）"
+            : "已清理，缓存与日志本来就是空的（播放缓存不受影响）", button: "logs")
     }
 
     private func pickDownloadDir() {
