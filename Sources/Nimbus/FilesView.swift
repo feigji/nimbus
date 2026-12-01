@@ -244,17 +244,18 @@ struct GlassActionBar: View {
     /// 不是胶囊），三个主题统一。
     private var barRadius: CGFloat { 20 }
 
-    /// v0.5.6 iPad 版玻璃（用户 2026-12-01 10:02，取代 v0.5.4/v0.5.5
-    /// “不要模糊背景”）：三个主题都用这套——白底 38% 平铺 + 自己模糊
-    /// 约 22px（thinMaterial）+ 饱和 160% 只加在模糊层上，壁纸颜色透
-    /// 进来、亮而不脏；遮罩那层是另外的轻模糊（约 10px，见 Modals）。
-    private var tunedFill: Color { Color.white.opacity(0.38) }
+    /// v0.5.7 更正（用户 2026-12-01 10:28 点选确认：周围 0px、弹窗
+    /// 12% / 3px、饱和 100%，不要 v0.5.6 的 iPad 版）：三个主题都用这
+    /// 套——白底 12% 平铺 + 顶部亮面；3px 自身模糊：SwiftUI 最轻的原生
+    /// material 也约 10px、会超调，所以不铺 material，用纯 12% 平铺
+    /// 贴近 3px（几乎不糊）；饱和 100% 不加。
+    private var tunedFill: Color { Color.white.opacity(0.12) }
     /// 玻璃版描边：1px 半透明亮边，上边最亮、往下渐暗，三个主题统一。
     private var tunedBorderColors: [Color] {
         [Color.white.opacity(0.90), Color.white.opacity(0.50), Color.white.opacity(0.30)]
     }
 
-    /// 玻璃版阴影：iPad 玻璃那层很轻，三个主题统一（深色稍重一档）。
+    /// 玻璃版阴影：很轻，三个主题统一（深色稍重一档）。
     private var shadowOpacity: Double {
         return state.dark ? 0.20 : 0.10
     }
@@ -314,10 +315,10 @@ struct GlassActionBar: View {
             .onHover { closeHovered = $0 }
             .animation(.easeOut(duration: 0.18), value: closeHovered)
         }
-        // v0.5.6 iPad 版玻璃：三个主题都用白底 38% + 顶部亮面 +
-        // 自己模糊约 22px（thinMaterial，饱和 160% 只加在模糊层上），
-        // 圆角三个主题统一 20；内边距在设计稿 8/20/8/10 基础上放大
-        // 一档：12/24/12/14（见本 struct 顶部注释）。
+        // v0.5.7 更正：三个主题都用白底 12% + 顶部亮面，不铺 material
+        // （最轻也约 10px，会超调 3px 目标）、不加饱和；圆角三个主题
+        // 统一 20；内边距在设计稿 8/20/8/10 基础上放大一档：12/24/12/14
+        // （见本 struct 顶部注释）。
         .padding(EdgeInsets(top: 12, leading: 24, bottom: 12, trailing: 14))
         .background(
             ZStack {
@@ -326,11 +327,6 @@ struct GlassActionBar: View {
                                startPoint: .top, endPoint: .center)
             }
             .clipShape(RoundedRectangle(cornerRadius: barRadius, style: .continuous))
-        )
-        .background(
-            RoundedRectangle(cornerRadius: barRadius, style: .continuous)
-                .fill(.thinMaterial)
-                .saturation(1.6)
         )
         .overlay(
             RoundedRectangle(cornerRadius: barRadius, style: .continuous)

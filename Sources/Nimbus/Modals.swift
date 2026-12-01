@@ -14,15 +14,12 @@ struct ModalsOverlay: View {
     var body: some View {
         ZStack {
             if anyOpen {
-                // v0.5.6（用户 2026-12-01 10:02：把所有弹窗和操作条做成
-                // iPad 版，取代 v0.5.4/v0.5.5“不要模糊背景”）：遮罩不再是
-                // 一层清——用 ultraThinMaterial 轻模糊周围（约 10px，壁纸
-                // 颜色和文件行还认得出来）+ 饱和 160%，不压暗。SwiftUI
-                // 不直接给背景模糊半径，用原生 material 最接近调参值。
+                // v0.5.7 更正（用户 2026-12-01 10:28 点选确认：周围 0px、
+                // 弹窗 12% / 3px、饱和 100%，不要 v0.5.6 的 iPad 版）：
+                // 遮罩就是一层清——不模糊（0px）、不加饱和、不压暗，
+                // 背景直接透上来、保持锐利。
                 Color.clear
                     .ignoresSafeArea()
-                    .background(.ultraThinMaterial)
-                    .saturation(1.6)
                     .contentShape(Rectangle())
                     .transition(.opacity)
                     .onTapGesture { closeTop() }
@@ -103,24 +100,21 @@ private struct ModalCard<Content: View>: View {
         }
         .padding(22)
         .frame(width: width)
-        // v0.5.6 iPad 版玻璃（用户 2026-12-01 10:02，三个主题统一）：
-        // 弹窗本身白底 38% + 自己模糊约 22px（thinMaterial，壁纸颜色透
-        // 进来、亮而不脏）+ 饱和 160% 只加在模糊层上，不动文字；1px 半
-        // 透明亮边（上边最亮、往下渐暗）+ 顶部亮面；阴影很轻一档。字仍走
-        // 各主题调色板（深色白字、浅色黑字），可读性不变。
+        // v0.5.7 更正（用户 2026-12-01 10:28 点选确认：周围 0px、弹窗
+        // 12% / 3px、饱和 100%，不要 v0.5.6 的 iPad 版 10px / 38% /
+        // 22px / 160%）：弹窗本身白底 12% 平铺 + 顶部亮面，1px 半透明
+        // 亮边（上边最亮、往下渐暗）+ 顶部亮线，阴影很轻。3px 自身模糊：
+        // SwiftUI 不直接给背景模糊半径，最轻的原生 material（ultraThin）
+        // 也约 10px、会超调，所以不铺 material，用纯 12% 平铺贴近 3px
+        // （几乎不糊）；饱和 100% 不加。字仍走各主题调色板，可读性不变。
         .background(
             ZStack {
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(Color.white.opacity(0.38))
+                    .fill(Color.white.opacity(0.12))
                 LinearGradient(colors: [Color.white.opacity(0.35), Color.white.opacity(0.0)],
                                startPoint: .top, endPoint: .center)
             }
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        )
-        .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(.thinMaterial)
-                .saturation(1.6)
         )
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
             .strokeBorder(
