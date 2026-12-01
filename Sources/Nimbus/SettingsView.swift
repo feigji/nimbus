@@ -100,32 +100,33 @@ struct SettingsView: View {
     @State private var streamCacheSize: UInt64 = 0
 
     /// 清理反馈（v0.5.6，用户 2026-12-01 从对比页选了“卡片轻 pulse +
-    /// 数字自己动”）：v0.5.5 的玻璃胶囊提示整个拿掉，不再弹任何提示，
-    /// 也不留常驻小字。反馈只在原地：整张设置卡轻亮一下（0.2 秒亮起、
+    /// 数字自己动”；v0.5.7：pulse 只亮下面独立的缓存卡，不再亮整张
+    /// 偏好卡）：v0.5.5 的玻璃胶囊提示整个拿掉，不再弹任何提示，
+    /// 也不留常驻小字。反馈只在原地：缓存卡轻亮一下（0.2 秒亮起、
     /// 0.45 秒时开始 0.25 秒淡回），被清的数字从旧值淡变到新值，数字
     /// 旁边打个小勾，约 1.2 秒后淡出。按钮仍短暂显示“✓ 已清除”。
-    @State private var cardPulse = false
+    @State private var cachePulse = false
     @State private var clearPulseGen = 0
     @State private var streamNumCheck = false
     @State private var logsNumCheck = false
     @State private var streamClearFlash = false
     @State private var logsClearFlash = false
 
-    /// 显示一次清理反馈：卡片轻 pulse + 数字淡变 + 数字旁小勾 +
+    /// 显示一次清理反馈：缓存卡轻 pulse + 数字淡变 + 数字旁小勾 +
     /// 按钮短暂变“✓ 已清除”。gen 守门：连续点两次时，旧的那次定时
     /// 到了也不能把新的反馈清掉。
     private func showClearFeedback(button: String) {
         clearPulseGen += 1
         let gen = clearPulseGen
         withAnimation(.easeOut(duration: 0.2)) {
-            cardPulse = true
+            cachePulse = true
             if button == "stream" { streamNumCheck = true; streamClearFlash = true }
             else { logsNumCheck = true; logsClearFlash = true }
         }
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 450_000_000)
             guard gen == clearPulseGen else { return }
-            withAnimation(.easeInOut(duration: 0.25)) { cardPulse = false }
+            withAnimation(.easeInOut(duration: 0.25)) { cachePulse = false }
         }
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_200_000_000)
@@ -201,6 +202,49 @@ struct SettingsView: View {
                         SegControl(labels: ["1 MB", "2 MB", "4 MB", "8 MB"], selection: downloadChunkSizeSel)
                     }
                     Divider().opacity(0.4)
+                    settingRow(title: "开机时启动", desc: "登录 Mac 后自动打开 Nimbus") {
+                        Toggle("", isOn: $launchAtLogin)
+                            .labelsHidden()
+                            .onChange(of: launchAtLogin) { v in setLaunchAtLogin(v) }
+                    }
+                    Divider().opacity(0.4)
+                    settingRow(title: "退出时记住窗口位置", desc: "下次打开恢复到上次的样子") {
+                        Toggle("", isOn: $state.rememberWindowPosition)
+                            .labelsHidden()
+                            .onChange(of: state.rememberWindowPosition) { _ in
+                                state.saveRememberWindowPosition()
+                            }
+                    }
+                    if !launchMsg.isEmpty {
+                        Text(launchMsg)
+                            .font(.system(size: 12.5))
+                            .foregroundColor(state.pal.danger)
+                            .padding(.top, 8)
+                    }
+                }
+                .cardStyle(state.pal, padding: 20)
+                // v0.5.7：缓存两行已搬去下面独立的缓存卡，这张偏好卡
+                // 不再跟着 pulse——点清除只亮缓存卡，显眼、不整页闪。
+                .contentShape(Rectangle())
+                .onHover { hoveredCard = $0 ? "prefs" : nil }
+                .hoverLift(hoveredCard == "prefs" && hoveredRow == nil)
+                .onAppear {
+                    launchAtLogin = SMAppService.mainApp.status == .enabled
+                    downloadDirPath = TransferEngine.defaultDownloadDirectory().path
+                    refreshSizes()
+                }
+                // 回到设置页也刷新（v0.5.3）：切页时 SettingsView 是新
+                // 建的，onAppear 本来就会触发；但应用在后台放一阵再
+                // 回来、设置页还开着时，onAppear 不会再触发，数字就停
+                // 在进页那一刻——所以应用回到前台时也刷一次。
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    refreshSizes()
+                }
+
+                // 缓存（v0.5.7，用户 2026-12-01 10:26：缓存那两个单独做
+                // 一个卡片）：播放缓存 + 数据目录两行从偏好卡搬出来自成
+                // 一张卡，清理反馈的轻 pulse 只亮这张卡，显眼、不整页闪。
+                VStack(spacing: 0) {
                     settingRow(title: "播放缓存",
                                desc: "当前 \(fmtSize(streamCacheSize))",
                                descTail: " · 上限 \(state.streamCacheCapGB) GB",
@@ -225,46 +269,16 @@ struct SettingsView: View {
                             }
                         }
                     }
-                    Divider().opacity(0.4)
-                    settingRow(title: "开机时启动", desc: "登录 Mac 后自动打开 Nimbus") {
-                        Toggle("", isOn: $launchAtLogin)
-                            .labelsHidden()
-                            .onChange(of: launchAtLogin) { v in setLaunchAtLogin(v) }
-                    }
-                    Divider().opacity(0.4)
-                    settingRow(title: "退出时记住窗口位置", desc: "下次打开恢复到上次的样子") {
-                        Toggle("", isOn: $state.rememberWindowPosition)
-                            .labelsHidden()
-                            .onChange(of: state.rememberWindowPosition) { _ in
-                                state.saveRememberWindowPosition()
-                            }
-                    }
-                    if !launchMsg.isEmpty {
-                        Text(launchMsg)
-                            .font(.system(size: 12.5))
-                            .foregroundColor(state.pal.danger)
-                            .padding(.top, 8)
-                    }
                 }
                 .cardStyle(state.pal, padding: 20)
-                // 清理反馈（v0.5.6）：卡片轻 pulse——点清除后整张卡亮度
-                // 轻提 0.10 再淡回，showClearFeedback 里包着 withAnimation。
-                .brightness(cardPulse ? 0.10 : 0)
+                // 清理反馈（v0.5.6 引入、v0.5.7 改只亮这张卡）：点清除后
+                // 缓存卡亮度轻提 0.10 再淡回，showClearFeedback 里包着
+                // withAnimation。
+                .brightness(cachePulse ? 0.10 : 0)
                 .contentShape(Rectangle())
-                .onHover { hoveredCard = $0 ? "prefs" : nil }
-                .hoverLift(hoveredCard == "prefs" && hoveredRow == nil)
-                .onAppear {
-                    launchAtLogin = SMAppService.mainApp.status == .enabled
-                    downloadDirPath = TransferEngine.defaultDownloadDirectory().path
-                    refreshSizes()
-                }
-                // 回到设置页也刷新（v0.5.3）：切页时 SettingsView 是新
-                // 建的，onAppear 本来就会触发；但应用在后台放一阵再
-                // 回来、设置页还开着时，onAppear 不会再触发，数字就停
-                // 在进页那一刻——所以应用回到前台时也刷一次。
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    refreshSizes()
-                }
+                .onHover { hoveredCard = $0 ? "cache" : nil }
+                .hoverLift(hoveredCard == "cache" && hoveredRow == nil)
+                .padding(.top, 16)
 
                 // 全盘 API 授权：横向长条样式（通栏、收矮、标题+状态+按钮
                 // 横向排布一行），同页其他分组卡保持原样。
