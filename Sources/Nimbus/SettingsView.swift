@@ -99,6 +99,20 @@ struct SettingsView: View {
     /// 当前播放缓存大小（设置页“播放缓存”行显示；进页与清理后刷新）。
     @State private var streamCacheSize: UInt64 = 0
 
+    /// 清理操作的反馈文案（v0.5.3）：点“清除”/“清理缓存与日志”后
+    /// 一定要显示出来，不能像死按键一样没反应。
+    @State private var clearMsg = ""
+
+    /// 刷新两个数字（播放缓存 + 数据目录）：进设置页时调一次，
+    /// 点清除后也调一次。数据目录总数本来就包含播放缓存
+    /// （Cache + Logs + Transfers + StreamCache），所以清播放缓存
+    /// 会让两个数字一起变小；只在进页时刷，不做每秒轮询
+    /// （每次都要扫磁盘算大小，没必要）。
+    private func refreshSizes() {
+        streamCacheSize = LocalStore.streamCacheSize()
+        state.dataSize = LocalStore.dataSize()
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -171,6 +185,15 @@ struct SettingsView: View {
                             }
                         }
                     }
+                    // 清理反馈（v0.5.3）：点清除后一定显示结果，数字也立刻
+                    // 刷新——“清除”只清播放缓存，“清理缓存与日志”只清
+                    // Cache/ 与 Logs/（+ 孤儿传输状态），两个按钮各清各的。
+                    if !clearMsg.isEmpty {
+                        Text(clearMsg)
+                            .font(.system(size: 12.5))
+                            .foregroundColor(state.pal.green)
+                            .padding(.top, 8)
+                    }
                     Divider().opacity(0.4)
                     settingRow(title: "开机时启动", desc: "登录 Mac 后自动打开 Nimbus") {
                         Toggle("", isOn: $launchAtLogin)
@@ -199,8 +222,14 @@ struct SettingsView: View {
                 .onAppear {
                     launchAtLogin = SMAppService.mainApp.status == .enabled
                     downloadDirPath = TransferEngine.defaultDownloadDirectory().path
-                    state.dataSize = LocalStore.dataSize()
-                    streamCacheSize = LocalStore.streamCacheSize()
+                    refreshSizes()
+                }
+                // 回到设置页也刷新（v0.5.3）：切页时 SettingsView 是新
+                // 建的，onAppear 本来就会触发；但应用在后台放一阵再
+                // 回来、设置页还开着时，onAppear 不会再触发，数字就停
+                // 在进页那一刻——所以应用回到前台时也刷一次。
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    refreshSizes()
                 }
 
                 // 全盘 API 授权：横向长条样式（通栏、收矮、标题+状态+按钮
@@ -308,16 +337,32 @@ struct SettingsView: View {
 
     /// 清理播放缓存：删 StreamCache/ 下全部缓存文件（正在播的不删，
     /// 播完重开还能走缓存秒开）。不删 token.txt、不删 settings.json。
+    /// v0.5.3：清之前先记大小，清完立刻刷两个数字并给反馈——
+    /// 哪怕没什么可清，也要明确说出来，不能像死按键。
     private func clearStreamCache() {
         let playing = Set(state.streamPlayer.playing.map { $0.fsId })
+        let before = LocalStore.streamCacheSize()
         StreamCache.clearAll(except: playing)
-        streamCacheSize = LocalStore.streamCacheSize()
-        state.dataSize = LocalStore.dataSize()
+        refreshSizes()
+        let freed = before > streamCacheSize ? before - streamCacheSize : 0
+        if freed > 0 {
+            clearMsg = playing.isEmpty
+                ? "已清除播放缓存 \(fmtSize(freed))，当前 \(fmtSize(streamCacheSize))"
+                : "已清除播放缓存 \(fmtSize(freed))，当前 \(fmtSize(streamCacheSize))（正在播放的已保留）"
+        } else if !playing.isEmpty {
+            clearMsg = "已清理，正在播放的缓存已保留（当前 \(fmtSize(streamCacheSize))）"
+        } else {
+            clearMsg = "已清理，播放缓存本来就是空的"
+        }
     }
 
     /// 清理缓存与日志：清 Cache/ 与 Logs/ 的全部内容，再删已完成任务
     /// 遗留的传输状态文件（进行中 / 已暂停 / 失败任务的状态文件保留，
     /// 断点续传不受影响）。不删 token.txt、不删 settings.json。
+    /// 只清 Cache/ 与 Logs/，不碰播放缓存（StreamCache/）——
+    /// 播放缓存用上面那行的“清除”。v0.5.3：之前这里只刷了数据目录
+    /// 的数字，没刷播放缓存的数字，两个数会各说各话；现在两个都刷，
+    /// 并且一定给反馈。
     private func clearCacheAndLogs() {
         let keeping = Set(
             state.transferEngine.tasks
@@ -327,9 +372,14 @@ struct SettingsView: View {
                 .filter { [.active, .paused, .failed].contains($0.status) }
                 .compactMap { $0.saveURL.map { UploadStateFile.stateFileURL(for: $0) } }
         )
+        let before = LocalStore.dataSize()
         LocalStore.clearCacheAndLogs()
         LocalStore.removeOrphanedTransferStates(keeping: keeping)
-        state.dataSize = LocalStore.dataSize()
+        refreshSizes()
+        let freed = before > state.dataSize ? before - state.dataSize : 0
+        clearMsg = freed > 0
+            ? "已清理缓存与日志，共释放 \(fmtSize(freed))（播放缓存不受影响）"
+            : "已清理，缓存与日志本来就是空的（播放缓存不受影响）"
     }
 
     private func pickDownloadDir() {
