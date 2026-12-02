@@ -166,7 +166,7 @@ struct SettingsView: View {
                     }
                     Divider().opacity(0.4)
                     settingRow(title: "窗口透明度", desc: "0% 纯白实底 · 60% 很透 · 当前 \(Int(state.windowTransparency * 100))%") {
-                        Slider(value: $state.windowTransparency, in: 0...0.6, step: 0.01)
+                        Slider(value: $state.windowTransparency, in: 0...0.6)
                             .frame(width: 150)
                             .onChange(of: state.windowTransparency) { _ in state.saveSettings() }
                     }
@@ -175,7 +175,7 @@ struct SettingsView: View {
                     .opacity(state.theme == .transparent ? 0.4 : 1)
                     Divider().opacity(0.4)
                     settingRow(title: "弹窗透明度", desc: "玻璃在 .regular 与 .clear 之间调节 · 当前 \(Int(state.popupTransparency * 100))%") {
-                        Slider(value: $state.popupTransparency, in: 0...0.6, step: 0.01)
+                        Slider(value: $state.popupTransparency, in: 0...0.6)
                             .frame(width: 150)
                             .onChange(of: state.popupTransparency) { _ in state.saveSettings() }
                     }
