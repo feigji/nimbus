@@ -6,7 +6,7 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
-            BackgroundView(pal: state.pal, dark: state.dark, transparent: state.theme == .transparent)
+            BackgroundView(pal: state.pal, dark: state.dark, transparency: state.windowTransparency, transparent: state.theme == .transparent)
 
             // 进主页面的过渡：登录页淡出 + 主界面淡入上浮（.45s），不要刷一下直接切。
             // Checking → Login → Main 都走同一套过渡；macOS 13 可用 API，
