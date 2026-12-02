@@ -18,6 +18,8 @@ struct ModalsOverlay: View {
                 // 弹窗 12% / 20px、饱和 100%）：遮罩就是一层清——不模糊
                 // （0px）、不加饱和、不压暗，背景直接透上来、保持锐利。
                 // v0.5.7 的 3px 目标已由 20px 取代，遮罩本身不变。
+                // v0.5.9 透明主题换原生 Liquid Glass 后遮罩仍是一层清：
+                // iPad 式“周围只有浅浅阴影”，阴影由弹窗/操作条自己的轻阴影出。
                 Color.clear
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
@@ -95,39 +97,50 @@ private struct ModalCard<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let inner = VStack(alignment: .leading, spacing: 0) {
             content()
         }
         .padding(22)
         .frame(width: width)
-        // v0.5.8（用户 2026-12-01 10:40 点选确认：周围 0px、弹窗
-        // 12% / 20px、饱和 100%，缓存清除已确认没问题、不改）：弹窗
-        // 本身白底 12% 平铺 + 顶部亮面，自身模糊 20px——用最接近的原
-        // 生 material（thinMaterial，约 22px，贴近 20px 目标），饱和
-        // 100% 只作用在模糊层上（.saturation(1.0) 即不加）、不动文字；
-        // 1px 半透明亮边（上边最亮、往下渐暗）+ 顶部亮线，阴影很轻。
-        // 字仍走各主题调色板，可读性不变。
-        .background(
-            ZStack {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(Color.white.opacity(0.12))
-                LinearGradient(colors: [Color.white.opacity(0.35), Color.white.opacity(0.0)],
-                               startPoint: .top, endPoint: .center)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        )
-        .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(.thinMaterial)
-                .saturation(1.0)
-        )
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-            .strokeBorder(
-                LinearGradient(
-                    colors: [Color.white.opacity(0.85), Color.white.opacity(0.45), Color.white.opacity(0.30)],
-                    startPoint: .top, endPoint: .bottom),
-                lineWidth: 1))
-        .shadow(color: .black.opacity(0.10), radius: 12, y: 6)
+        if state.theme == .transparent, #available(macOS 26, *) {
+            // v0.5.9（用户 2026-12-02 16:17 同意试苹果原生组件）：透明
+            // 主题只用苹果 Liquid Glass——.glassEffect(.clear)，不手调
+            // 白底、模糊 px、饱和 %，模糊、饱和、亮度、亮边全由系统自己做，
+            // 像 iPad 控制中心那样晶莹剔透。圆角仍 22，阴影仍很轻。
+            // .glassEffect 是 macOS 26 才有的 API，部署目标 macOS 13，
+            // 必须用 #available 守门；低于 macOS 26 回退到 v0.5.8 手调玻璃。
+            inner
+                .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .shadow(color: .black.opacity(0.10), radius: 12, y: 6)
+        } else {
+            // v0.5.8 手调玻璃：深色/浅色主题（用户 2026-12-02 16:00 确认
+            // 很好、一字不动），以及透明主题在 macOS 26 以下的回退——
+            // 白底 12% 平铺 + 顶部亮面，自身模糊 20px（thinMaterial，
+            // 约 22px）、饱和 100% 只作用在模糊层上；1px 半透明亮边
+            // （上边最亮、往下渐暗）+ 顶部亮线，阴影很轻。
+            inner
+                .background(
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            .fill(Color.white.opacity(0.12))
+                        LinearGradient(colors: [Color.white.opacity(0.35), Color.white.opacity(0.0)],
+                                       startPoint: .top, endPoint: .center)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                )
+                .background(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .fill(.thinMaterial)
+                        .saturation(1.0)
+                )
+                .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.85), Color.white.opacity(0.45), Color.white.opacity(0.30)],
+                            startPoint: .top, endPoint: .bottom),
+                        lineWidth: 1))
+                .shadow(color: .black.opacity(0.10), radius: 12, y: 6)
+        }
     }
 }
 

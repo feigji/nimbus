@@ -104,6 +104,9 @@ struct AboutView: View {
                         .font(.system(size: 15, weight: .bold))
                         .foregroundColor(state.pal.text)
                         .padding(.bottom, 12)
+                    changelogSection(version: "v0.5.9", date: "2026-12-02", items: [
+                        "透明主题的弹窗与操作条试用苹果原生 Liquid Glass：不再手调白底、模糊 px、饱和 %，改用系统 .glassEffect（.clear），模糊、饱和、亮度、亮边全由系统自己做，像 iPad 控制中心那样晶莹剔透；圆角不变（弹窗 22、操作条 20），遮罩仍是一层清、周围只有浅浅阴影。深色、浅色主题很好、一字不动，缓存清除也不动。注：.glassEffect 是 macOS 26 才有的 API，低于 macOS 26 时自动回退到 v0.5.8 的手调玻璃。",
+                    ])
                     changelogSection(version: "v0.5.8", date: "2026-12-01", items: [
                         "弹窗与操作条按用户点选确认的参数改：周围模糊 0px、不加饱和、不压暗，背景直接透上来；弹窗与操作条本身白底 12% + 顶部亮面，自身模糊 20px（用最接近的原生毛玻璃 thinMaterial，约 22px，贴近 20px 目标）、饱和 100%；1px 半透明白边 + 顶部亮线，阴影很轻。三个主题统一。缓存清除已确认没问题，这版不动。",
                     ])
