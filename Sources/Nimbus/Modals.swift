@@ -1,7 +1,11 @@
 import SwiftUI
 import AppKit
 
-/// 弹窗层：遮罩淡入 + 窗体轻微上浮，0.2 秒缓动（照设计稿与 Rust 版动画手感）
+/// 弹窗层：只有弹窗卡片本身，0.2 秒淡入 + 窗体轻微上浮（照设计稿与 Rust 版动画手感）
+/// v0.5.13：全窗遮罩层整个拿掉——以前弹窗一开，整个窗口上就盖一层透明遮罩，
+/// 点外面由它接住，点按还总被文件列表自己的空白点按抢走，点了也没反应、看着
+/// 像卡住。现在只弹卡片：窗外点按直接落到后面的文件列表上，弹窗只由右上角
+/// × 或自己的关闭动作关掉，不再铺任何遮罩、也不加压暗或模糊。
 struct ModalsOverlay: View {
     @EnvironmentObject var state: AppState
 
@@ -14,18 +18,6 @@ struct ModalsOverlay: View {
     var body: some View {
         ZStack {
             if anyOpen {
-                // v0.5.8（用户 2026-12-01 10:40 点选确认：周围 0px、
-                // 弹窗 12% / 20px、饱和 100%）：遮罩就是一层清——不模糊
-                // （0px）、不加饱和、不压暗，背景直接透上来、保持锐利。
-                // v0.5.7 的 3px 目标已由 20px 取代，遮罩本身不变。
-                // v0.5.9 透明主题换原生 Liquid Glass 后遮罩仍是一层清：
-                // iPad 式“周围只有浅浅阴影”，阴影由弹窗/操作条自己的轻阴影出。
-                Color.clear
-                    .ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .transition(.opacity)
-                    .onTapGesture { closeTop() }
-
                 if state.shareModal.open {
                     ShareModalView()
                         .transition(.opacity.combined(with: .offset(y: -14)))
@@ -68,26 +60,6 @@ struct ModalsOverlay: View {
         .animation(.easeOut(duration: 0.2), value: state.noticeOpen)
         .animation(.easeOut(duration: 0.2), value: state.renameBuf != nil)
         .animation(.easeOut(duration: 0.2), value: state.deleteArmed)
-    }
-
-    private func closeTop() {
-        if state.renameBuf != nil {
-            state.renameBuf = nil
-        } else if state.deleteArmed {
-            state.deleteArmed = false
-        } else if state.noticeOpen {
-            state.noticeOpen = false
-        } else if state.detailModal.open {
-            state.detailModal.open = false
-        } else if state.newFolderOpen {
-            state.newFolderOpen = false
-        } else if state.contentModal.open {
-            state.contentModal.open = false
-        } else if state.picker.open {
-            state.picker.open = false
-        } else if state.shareModal.open {
-            state.shareModal.open = false
-        }
     }
 }
 
@@ -354,7 +326,7 @@ struct RenameModalView: View {
 // 原来是 FilesView 底部的 DeleteConfirmPanel 横条浮层，改成居中弹窗，
 // 旧浮层已删）。标题单选“删除文件”/多选“删除 N 个项目”，正文显示文件名
 //（多选列前 3 个名字，超出显示“等 N 个项目”）；确认走原有删除链路
-//（xDelete / bdRm，逻辑原样搬过来，不改），Esc/点遮罩/取消关闭。
+//（xDelete / bdRm，逻辑原样搬过来，不改），Esc/取消关闭。
 // ---------------------------------------------------------------------------
 
 struct DeleteModalView: View {
@@ -382,7 +354,7 @@ struct DeleteModalView: View {
             }
             .padding(.top, 16)
         }
-        // Esc 关闭兜底（macOS 13 可用；遮罩点按走 ModalsOverlay.closeTop）。
+        // Esc 关闭兜底（macOS 13 可用）。
         .onExitCommand { state.deleteArmed = false }
     }
 
