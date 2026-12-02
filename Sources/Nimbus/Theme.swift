@@ -283,29 +283,58 @@ extension View {
     }
 }
 
+/// v0.5.10：设置页按钮的原生 Liquid Glass（.clear）——只给设置页用，
+/// 用 glass: true 打开；默认 false，其他页（弹窗、任务页等）一字不动。
+/// 注意：.glassEffect 是 macOS 26 才有的 API，部署目标 macOS 13，
+/// 必须用 #available 守门；低于 macOS 26 时不铺玻璃、走原来的底。
+/// 玻璃用 .clear.interactive()：最透的那个变体 + 按压反馈，弹窗与
+/// 操作条同款；按钮是胶囊就用 Capsule，分段选择器用圆角 11 的矩形。
+private extension View {
+    @ViewBuilder func settingsGlass<S: Shape>(_ on: Bool, in shape: S) -> some View {
+        if on {
+            if #available(macOS 26, *) {
+                self.glassEffect(.clear.interactive(), in: shape)
+            } else {
+                self
+            }
+        } else {
+            self
+        }
+    }
+}
+
 struct PrimaryButton: View {
     @EnvironmentObject var state: AppState
     let title: String
     var enabled: Bool = true
+    /// v0.5.10：true = 设置页专用——本体换成原生 Liquid Glass（.clear），
+    /// 不铺蓝渐变底、不加蓝阴影；字改跟主题走（深色近白、浅色深色），
+    /// 不然白字落在透明玻璃上、浅色底下看不清。默认 false，其他页不动。
+    var glass: Bool = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(.white)
+                .foregroundColor(glass ? state.pal.text : .white)
                 .padding(.horizontal, 22)
                 .padding(.vertical, 11)
                 .background(
-                    LinearGradient(
-                        colors: [Palette.rgba(47, 123, 255), Palette.rgba(31, 107, 255)],
-                        startPoint: .leading, endPoint: .trailing
-                    )
+                    Group {
+                        if !glass {
+                            LinearGradient(
+                                colors: [Palette.rgba(47, 123, 255), Palette.rgba(31, 107, 255)],
+                                startPoint: .leading, endPoint: .trailing
+                            )
+                        }
+                    }
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 999, style: .continuous))
-                .shadow(color: Palette.rgba(31, 107, 255).opacity(enabled ? 0.35 : 0), radius: 10, y: 4)
+                .shadow(color: glass ? .clear : Palette.rgba(31, 107, 255).opacity(enabled ? 0.35 : 0), radius: 10, y: 4)
         }
         .buttonStyle(.plain)
+        .settingsGlass(glass, in: Capsule())
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.45)
     }
@@ -315,6 +344,9 @@ struct GhostButton: View {
     @EnvironmentObject var state: AppState
     let title: String
     var enabled: Bool = true
+    /// v0.5.10：true = 设置页专用——本体换成原生 Liquid Glass（.clear），
+    /// 不铺白底。默认 false，其他页不动。
+    var glass: Bool = false
     let action: () -> Void
 
     var body: some View {
@@ -324,9 +356,16 @@ struct GhostButton: View {
                 .foregroundColor(state.pal.text.opacity(0.85))
                 .padding(.horizontal, 22)
                 .padding(.vertical, 11)
-                .background(RoundedRectangle(cornerRadius: 999, style: .continuous).fill(Palette.rgba(255, 255, 255, state.dark ? 20 : 90)))
+                .background(
+                    Group {
+                        if !glass {
+                            RoundedRectangle(cornerRadius: 999, style: .continuous).fill(Palette.rgba(255, 255, 255, state.dark ? 20 : 90))
+                        }
+                    }
+                )
         }
         .buttonStyle(.plain)
+        .settingsGlass(glass, in: Capsule())
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.45)
     }
@@ -337,6 +376,10 @@ struct DangerButton: View {
     let title: String
     var enabled: Bool = true
     var compact: Bool = false
+    /// v0.5.10：true = 设置页专用——本体换成原生 Liquid Glass（.clear），
+    /// 不铺红底、不描红边；红字保留，危险操作仍一眼认得出。
+    /// 默认 false，其他页不动。
+    var glass: Bool = false
     let action: () -> Void
 
     var body: some View {
@@ -346,11 +389,24 @@ struct DangerButton: View {
                 .foregroundColor(Palette.rgba(255, 107, 98))
                 .padding(.horizontal, compact ? 13 : 22)
                 .padding(.vertical, compact ? 6 : 11)
-                .background(RoundedRectangle(cornerRadius: 999, style: .continuous).fill(Palette.rgba(255, 69, 58, 38)))
-                .overlay(RoundedRectangle(cornerRadius: 999, style: .continuous)
-                    .strokeBorder(Palette.rgba(255, 69, 58, 89), lineWidth: 1))
+                .background(
+                    Group {
+                        if !glass {
+                            RoundedRectangle(cornerRadius: 999, style: .continuous).fill(Palette.rgba(255, 69, 58, 38))
+                        }
+                    }
+                )
+                .overlay(
+                    Group {
+                        if !glass {
+                            RoundedRectangle(cornerRadius: 999, style: .continuous)
+                                .strokeBorder(Palette.rgba(255, 69, 58, 89), lineWidth: 1)
+                        }
+                    }
+                )
         }
         .buttonStyle(.plain)
+        .settingsGlass(glass, in: Capsule())
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.45)
     }
@@ -360,6 +416,9 @@ struct SmallButton: View {
     @EnvironmentObject var state: AppState
     let title: String
     var enabled: Bool = true
+    /// v0.5.10：true = 设置页专用——本体换成原生 Liquid Glass（.clear），
+    /// 不铺 segBg 底。默认 false，其他页不动。
+    var glass: Bool = false
     let action: () -> Void
 
     var body: some View {
@@ -369,9 +428,16 @@ struct SmallButton: View {
                 .foregroundColor(state.pal.text.opacity(0.9))
                 .padding(.horizontal, 13)
                 .padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 999, style: .continuous).fill(state.pal.segBg))
+                .background(
+                    Group {
+                        if !glass {
+                            RoundedRectangle(cornerRadius: 999, style: .continuous).fill(state.pal.segBg)
+                        }
+                    }
+                )
         }
         .buttonStyle(.plain)
+        .settingsGlass(glass, in: Capsule())
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.45)
     }
@@ -412,6 +478,10 @@ struct SegControl: View {
     @EnvironmentObject var state: AppState
     let labels: [String]
     @Binding var selection: Int
+    /// v0.5.10：true = 设置页专用——整个分段条换成原生 Liquid Glass
+    /// （.clear），不铺 segBg 底；选中段的 segOn 底保留，用来认选中项。
+    /// 默认 false，其他页（分享弹窗等）不动。
+    var glass: Bool = false
 
     var body: some View {
         HStack(spacing: 2) {
@@ -433,7 +503,14 @@ struct SegControl: View {
             }
         }
         .padding(3)
-        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(state.pal.segBg))
+        .background(
+            Group {
+                if !glass {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous).fill(state.pal.segBg)
+                }
+            }
+        )
+        .settingsGlass(glass, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
     }
 }
 

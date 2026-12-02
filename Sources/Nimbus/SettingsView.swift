@@ -158,11 +158,11 @@ struct SettingsView: View {
                 // 界面与偏好
                 VStack(spacing: 0) {
                     settingRow(title: "界面风格", desc: "深色 / 浅色 / 透明（整窗一块玻璃，看桌面）") {
-                        SegControl(labels: ["深色", "浅色", "透明"], selection: themeSel)
+                        SegControl(labels: ["深色", "浅色", "透明"], selection: themeSel, glass: true)
                     }
                     Divider().opacity(0.4)
                     settingRow(title: "默认分享有效期", desc: "生成分享链接时默认使用") {
-                        SegControl(labels: ["1 天", "7 天", "30 天", "永久"], selection: periodSel)
+                        SegControl(labels: ["1 天", "7 天", "30 天", "永久"], selection: periodSel, glass: true)
                     }
                     Divider().opacity(0.4)
                     settingRow(title: "毛玻璃程度", desc: "背景模糊与透明强度 · \(Int(state.glassLevel * 100))%") {
@@ -172,7 +172,7 @@ struct SettingsView: View {
                     }
                     Divider().opacity(0.4)
                     settingRow(title: "默认下载目录", desc: downloadDirPath) {
-                        GhostButton(title: "更改") {
+                        GhostButton(title: "更改", glass: true) {
                             pickDownloadDir()
                         }
                     }
@@ -191,15 +191,15 @@ struct SettingsView: View {
                     }
                     Divider().opacity(0.4)
                     settingRow(title: "上传分片大小", desc: "默认 4 MB") {
-                        SegControl(labels: ["4 MB", "8 MB", "16 MB", "32 MB"], selection: chunkSizeSel)
+                        SegControl(labels: ["4 MB", "8 MB", "16 MB", "32 MB"], selection: chunkSizeSel, glass: true)
                     }
                     Divider().opacity(0.4)
                     settingRow(title: "下载并发", desc: "默认 4（实测 12 并发 + 8MB 块最快；流媒体播放也用这组并发）") {
-                        SegControl(labels: ["2", "4", "8", "12", "16"], selection: downloadParallelismSel)
+                        SegControl(labels: ["2", "4", "8", "12", "16"], selection: downloadParallelismSel, glass: true)
                     }
                     Divider().opacity(0.4)
                     settingRow(title: "下载分片大小", desc: "默认 4 MB（大文件用）") {
-                        SegControl(labels: ["1 MB", "2 MB", "4 MB", "8 MB"], selection: downloadChunkSizeSel)
+                        SegControl(labels: ["1 MB", "2 MB", "4 MB", "8 MB"], selection: downloadChunkSizeSel, glass: true)
                     }
                     Divider().opacity(0.4)
                     settingRow(title: "开机时启动", desc: "登录 Mac 后自动打开 Nimbus") {
@@ -250,8 +250,8 @@ struct SettingsView: View {
                                descTail: " · 上限 \(state.streamCacheCapGB) GB",
                                descCheck: streamNumCheck, animateDesc: true) {
                         HStack(spacing: 10) {
-                            SegControl(labels: ["1 GB", "2 GB", "4 GB"], selection: streamCacheCapSel)
-                            GhostButton(title: streamClearFlash ? "✓ 已清除" : "清除") {
+                            SegControl(labels: ["1 GB", "2 GB", "4 GB"], selection: streamCacheCapSel, glass: true)
+                            GhostButton(title: streamClearFlash ? "✓ 已清除" : "清除", glass: true) {
                                 clearStreamCache()
                             }
                         }
@@ -261,10 +261,10 @@ struct SettingsView: View {
                                desc: "\(LocalStore.appSupportDir().path) · 当前 \(fmtSize(state.dataSize))",
                                descCheck: logsNumCheck, animateDesc: true) {
                         HStack(spacing: 10) {
-                            GhostButton(title: "在 Finder 中打开") {
+                            GhostButton(title: "在 Finder 中打开", glass: true) {
                                 NSWorkspace.shared.open(LocalStore.appSupportDir())
                             }
-                            GhostButton(title: logsClearFlash ? "✓ 已清除" : "清理缓存与日志") {
+                            GhostButton(title: logsClearFlash ? "✓ 已清除" : "清理缓存与日志", glass: true) {
                                 clearCacheAndLogs()
                             }
                         }
@@ -306,10 +306,10 @@ struct SettingsView: View {
                         }
                         Spacer()
                         if state.hasToken {
-                            GhostButton(title: "重新校验", enabled: !busy) {
+                            GhostButton(title: "重新校验", enabled: !busy, glass: true) {
                                 state.send(.xUinfo, "正在校验全盘 API")
                             }
-                            DangerButton(title: "清除授权", enabled: !busy) {
+                            DangerButton(title: "清除授权", enabled: !busy, glass: true) {
                                 state.send(.clearToken, "正在清除授权")
                             }
                         } else {
@@ -323,7 +323,8 @@ struct SettingsView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
                                     .strokeBorder(state.pal.inputStroke, lineWidth: 1))
                             PrimaryButton(title: "保存并校验",
-                                          enabled: !busy && !state.tokenInput.trimmingCharacters(in: .whitespaces).isEmpty) {
+                                          enabled: !busy && !state.tokenInput.trimmingCharacters(in: .whitespaces).isEmpty,
+                                          glass: true) {
                                 state.send(.saveToken(token: state.tokenInput.trimmingCharacters(in: .whitespaces)),
                                            "正在校验令牌")
                             }
@@ -355,7 +356,7 @@ struct SettingsView: View {
                         .padding(.top, 6)
                     }
                     if !state.logoutArmed {
-                        DangerButton(title: "退出登录", enabled: !busy) {
+                        DangerButton(title: "退出登录", enabled: !busy, glass: true) {
                             state.logoutArmed = true
                         }
                         .padding(.top, 10)
@@ -364,10 +365,10 @@ struct SettingsView: View {
                             Text("确认退出登录？退出后需要重新授权。")
                                 .font(.system(size: 14))
                                 .foregroundColor(state.pal.danger)
-                            DangerButton(title: "确认退出", enabled: !busy) {
+                            DangerButton(title: "确认退出", enabled: !busy, glass: true) {
                                 state.send(.logout, "正在退出登录")
                             }
-                            SmallButton(title: "取消") { state.logoutArmed = false }
+                            SmallButton(title: "取消", glass: true) { state.logoutArmed = false }
                         }
                         .padding(.top, 10)
                     }
