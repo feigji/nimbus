@@ -70,6 +70,7 @@ struct TransferView: View {
     @State private var dirNavDirection = 1
     /// 悬停在哪个文件行的勾选框上（fsId）：勾选框要有看得见的悬停反馈，
     /// 点下去才知道点到了（v0.5.21 存入位置行同款修法）。
+    @State private var hoveredCheckbox: String? = nil
     /// 正在编辑的常用位置 id（nil = 没在编辑）；新加时 isAddingPreset = true。
     @State private var editingPresetID: String? = nil
     @State private var isAddingPreset = false
