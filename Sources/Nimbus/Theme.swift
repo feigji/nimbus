@@ -193,20 +193,27 @@ struct VisualEffectView: NSViewRepresentable {
 struct BackgroundView: View {
     let pal: Palette
     let dark: Bool
-    /// v0.5.14：浅色、深色窗口背景永远实底——窗口透明度滑杆已整行拿掉
-    /// （它只会造雾：透明度一拉高，半透白渐变 + 柔光蒙在清晰桌面上，
-    /// 整页像蒙了一层雾；用户 2026-12-02 19:09 确认：弹窗一开只能有一层，
-    /// 就是弹窗自己，背后不该再有一层雾）。渐变全不透明、柔光按实底
-    /// 设计的原不透明度铺，桌面一点也透不进来；透明度参数已删。
-    /// v0.5.13 拿掉的 VisualEffectView 仍不铺。
+    /// 窗口透明度 0...0.6（设置页滑杆，默认 0 = 纯白实底）：渐变和柔光都随
+    /// 透明度淡到零——0% 时全实、桌面一点也透不进来；60% 时渐变和柔光
+    /// 全淡没了，只剩透明窗口底，桌面清晰地透上来，中间不再多一层雾。
+    /// v0.5.14 更正：原来渐变只收到 40% 就停了（1 减透明度），半透白底
+    /// 加柔光蒙在清晰桌面上，整页还是像蒙了一层雾；用户 2026-12-02 19:12
+    /// 说：外层主窗口加弹窗总共就两个窗口，雾是夹在中间多出来的一个窗口，
+    /// 得去掉。滑杆保留（0–60%，默认 0%），只改淡到零。
+    /// v0.5.13 已拿掉 VisualEffectView，仍不铺。
+    var transparency: Double = 0
     /// 透明主题（2026-11-30）：整窗纯透明，像系统标题栏那条一样——
     /// 毛玻璃、渐变、柔光全关，桌面和后面的窗口直接透上来，字和控件
-    /// 落在上面；透明主题不受这版影响。
+    /// 落在上面。之前留着 NSVisualEffectView 的模糊，糊出来的是一片
+    /// 白，看着就是不透；标题栏那条之所以透，就是它下面没有这层模糊。
+    /// 深色/浅色主题 v0.5.13 起也不铺毛玻璃了。
     var transparent: Bool = false
 
     var body: some View {
-        // 浅色、深色：背景全实（不透明度 1），不随任何透明度收；
-        // 透明主题：渐变、柔光全关，整窗只剩透明窗口底。
+        // 背景实度 = 1 - 透明度 / 0.6：0% 透明时为 1（全实），60% 透明时为 0
+        // （渐变、柔光全淡没，不再留一层半透白雾）。
+        // 不铺 VisualEffectView：它把透进来的桌面糊掉，是整页起雾的根因之一。
+        let solid = 1.0 - transparency / 0.6
         ZStack {
             LinearGradient(
                 colors: dark
@@ -215,20 +222,20 @@ struct BackgroundView: View {
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
-            .opacity(transparent ? 0 : 1.0)
+            .opacity(transparent ? 0 : solid)
             GeometryReader { geo in
                 let w = geo.size.width
                 let h = geo.size.height
                 // 透明主题下柔光全关，整窗只剩毛玻璃。
                 let glowScale = transparent ? 0.0 : 1.0
                 ZStack {
-                    glow(color: pal.glowBlue, opacity: (dark ? 0.20 : 0.35) * glowScale)
+                    glow(color: pal.glowBlue, opacity: (dark ? 0.20 : 0.35) * solid * glowScale)
                         .frame(width: 560, height: 400)
                         .position(x: w * 0.78, y: h * 0.30)
-                    glow(color: pal.glowPurple, opacity: (dark ? 0.14 : 0.30) * glowScale)
+                    glow(color: pal.glowPurple, opacity: (dark ? 0.14 : 0.30) * solid * glowScale)
                         .frame(width: 500, height: 370)
                         .position(x: w * 0.55, y: h * 0.85)
-                    glow(color: pal.glowTeal, opacity: (dark ? 0.10 : 0.28) * glowScale)
+                    glow(color: pal.glowTeal, opacity: (dark ? 0.10 : 0.28) * solid * glowScale)
                         .frame(width: 400, height: 300)
                         .position(x: w * 0.30, y: h * 0.60)
                 }
