@@ -182,9 +182,10 @@ final class AppState: ObservableObject {
     /// 上传引擎（官方上传方式）：与 transferEngine 镜像，全 App 唯一实例。
     /// 待 UploadEngine.swift 落地后联调（见 uploadFiles 的注释）。
     let uploadEngine = UploadEngine()
-    /// 上传设置：单文件同时上传的分片数（1...8，默认 4）、分片大小 MB（4/8/16/32，默认 4）。
+    /// 上传设置：单文件同时上传的分片数（1...8，默认 4）。
+    /// 分片大小不再手动设，按文件自动定（见 UploadEngine.blockSize，
+    /// 照 baidunetgo：<8GB → 4MB、8–32GB → 16MB、≥32GB → 64MB）。
     @Published var uploadParallelism: Int = 4
-    @Published var uploadChunkSizeMB: Int = 4
     /// 下载设置：单文件并发（2/4/8/12/16，默认 4——实测 4 与 12 速度相同，
     /// 再多反而慢）、大文件分片 MB（1/2/4/8，默认 4）。
     @Published var downloadParallelism: Int = 4
@@ -323,12 +324,9 @@ final class AppState: ObservableObject {
         } else if let g = jnum(jval(v, "glass"))?.doubleValue, g >= 0.3, g <= 1.0 {
             windowTransparency = min(max(1 - 0.9 * (0.55 + 0.45 * g), 0), 0.6)
         }
-        // 上传设置（新键；老 settings.json 没有时保持默认值 4/4）。
+        // 上传设置（新键；老 settings.json 没有时保持默认值 4）。
         if let p = jnum(jval(v, "uploadParallelism"))?.intValue {
             uploadParallelism = min(max(p, 1), 8)
-        }
-        if let c = jnum(jval(v, "uploadChunkSizeMB"))?.intValue, [4, 8, 16, 32].contains(c) {
-            uploadChunkSizeMB = c
         }
         // 下载设置（新键；老 settings.json 没有时保持默认值 4/4）。
         if let p = jnum(jval(v, "downloadParallelism"))?.intValue, [2, 4, 8, 12, 16].contains(p) {
@@ -353,7 +351,6 @@ final class AppState: ObservableObject {
         let v: [String: Any] = ["theme": t, "period": NSNumber(value: defaultPeriod),
                                 "windowTransparency": NSNumber(value: windowTransparency),
                                 "uploadParallelism": NSNumber(value: uploadParallelism),
-                                "uploadChunkSizeMB": NSNumber(value: uploadChunkSizeMB),
                                 "downloadParallelism": NSNumber(value: downloadParallelism),
                                 "downloadChunkSizeMB": NSNumber(value: downloadChunkSizeMB),
                                 "streamCacheCapGB": NSNumber(value: streamCacheCapGB)]
@@ -1150,7 +1147,6 @@ final class AppState: ObservableObject {
         guard !urls.isEmpty else { return }
         for url in urls {
             uploadEngine.start(localURL: url, destDir: fCur,
-                               chunkSize: uploadChunkSizeMB * 1024 * 1024,
                                parallelism: uploadParallelism)
         }
         logActivity("开始上传 \(urls.count) 个文件")

@@ -104,6 +104,9 @@ struct AboutView: View {
                         .font(.system(size: 15, weight: .bold))
                         .foregroundColor(state.pal.text)
                         .padding(.bottom, 12)
+                    changelogSection(version: "v0.5.19", date: "2026-12-02", items: [
+                        "上传按 baidunetgo 的方法改了，但还是走官方 API（precreate → superfile2 → createFile，access_token 不变，31363 那套恢复逻辑也不动，不走 PCS 网页接口、不用 BDUSS）：分片大小按文件自动定——8GB 以下 4MB、8–32GB 16MB、32GB 以上 64MB，设置里“上传分片大小”那行拿掉了，不用手动改；分片并行改成抢活模式，哪个 worker 空闲就领下一片没传完的，断点续传已传完的分片直接跳过不重传；分片失败重试前停一下（第几次重试停几秒），不再立刻重打。上传并发（默认 4）还在设置里，下载、播放、界面都不动。",
+                    ])
                     changelogSection(version: "v0.5.18", date: "2026-12-02", items: [
                         "下载速度回来了：下载改回一个分片一个请求（整块 Range 一次拉完），但不再等整块到手才写盘——用系统流式取数边到边写，256KB 一攒即写盘、即报进度，进度还是顺滑的、速度回到最开始的水平。之前 0.5.2 为了让进度顺滑，把一个分片切成 1MB 子块串行拉，请求数变 4 倍、每路同时只传 1MB，速度掉到了 10MB/s 左右。60 秒没数据就换链重试、整块收满才算成功、断点续传这些都不变；上传、播放、界面都不动。",
                     ])

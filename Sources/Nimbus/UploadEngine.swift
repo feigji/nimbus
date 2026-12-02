@@ -83,10 +83,12 @@ import Combine
 //   错误，不触发 staging 回退。
 //
 // 其他约定（与任务书一致）：
-// - 分块：默认 4MB（可配，UserDefaults key 见 UploadEngine）；MD5 用
+// - 分块：按文件大小自动定（照 baidunetgo blockSizeFor：<8GB → 4MB、
+//   8–32GB → 16MB、≥32GB → 64MB），不再由设置指定；MD5 用
 //   CryptoKit Insecure.MD5，按 chunk 流式读文件算，不一次读入大文件。
 // - 并发：默认单文件 4 并发分片，同时 2 个文件（maxConcurrentFiles）。
-// - 失败：每分片最多 3 次尝试，失败原因要具体（含分片号与最后一次错误）。
+// - 失败：每分片最多 5 次尝试（baidunetgo sendPart 同款），重试前停一下
+//   （第 attempt 次重试停 attempt 秒），失败原因要具体（含分片号与最后一次错误）。
 // - 断点：~/Library/Application Support/Nimbus/Transfers/UploadStates/
 //   下的 <SHA256(源绝对路径)前16位>.json，存已完成分片索引、totalBytes、
 //   uploadId、route 等，绝不存 token；uploadId 一致才复用已完成分片，
@@ -171,7 +173,8 @@ struct UploadStateFile: Codable, Sendable {
 // MARK: - 分片队列与本地文件读取（actor，多 worker 安全）
 
 /// 动态分片队列 + 状态文件持久化（actor 保证多 worker 安全）。
-/// worker 空闲即调 next() 领下一片，不均分；每完成一片就写一次状态文件。
+/// worker 空闲即调 next() 领下一片，不均分——baidunetgo sendParts 同款抢活
+/// 模式：已完成的分片跳过不重传；每完成一片就写一次状态文件。
 /// 注意：uploadId 换了，已完成分片即失效——队列只在同一次 precreate 的
 /// uploadId 下复用 completed，换 uploadId 时调用方重建队列。
 actor UploadChunkQueue {
@@ -767,8 +770,9 @@ struct UploadRunner: @unchecked Sendable {
         }
     }
 
-    /// 单个 worker：空闲即从队列领下一片，5 次重试，失败原因要具体
+    /// 单个 worker：空闲即从队列领下一片（抢活模式），5 次重试，失败原因要具体
     /// （含分片号与最后一次错误原文）；成功后写进度事件。
+    /// 重试前照 baidunetgo sendPart 停一下（第 attempt 次重试停 attempt 秒）。
     /// 内存：分片 Data 只在单次尝试的 do 作用域内持有，uploader 返回后
     /// 即释放，不会让已传分片滞留在 worker 栈上（4 并发 × 大分片不再
     /// 常驻）；chunkMD5s 仍是流式逐片读（见 chunkMD5s），不在此改。
@@ -798,8 +802,13 @@ struct UploadRunner: @unchecked Sendable {
                                            etaSeconds: eta, retryCount: rc, completedChunks: doneList))
                 }
             }
-            for _ in 0..<Self.maxChunkRetries {
+            for attempt in 0..<Self.maxChunkRetries {
                 if Task.isCancelled { throw CancellationError() }
+                if attempt > 0 {
+                    // baidunetgo sendPart：重试前停一下（第 attempt 次重试停 attempt 秒），
+                    // 不立刻重打；取消时 sleep 直接抛 CancellationError。
+                    try await Task.sleep(nanoseconds: UInt64(attempt) * 1_000_000_000)
+                }
                 do {
                     // data 的作用域就是这个 do 块：上传成功/失败后即释放。
                     let data = try await reader.readChunk(range: range)
@@ -869,10 +878,16 @@ final class UploadEngine: ObservableObject {
     nonisolated static let defaultParallelism = 4
     /// 默认：同时 2 个文件。
     nonisolated static let defaultMaxConcurrentFiles = 2
-    /// 默认分片 4MB。
-    nonisolated static let defaultChunkSize = 4 * 1024 * 1024
     nonisolated static let uploadParallelismDefaultsKey = "uploadParallelism"
-    nonisolated static let uploadChunkSizeDefaultsKey = "uploadChunkSizeMB"
+
+    /// 按文件大小自动定分片（照 baidunetgo blockSizeFor 的规则，
+    /// 官方 API 上传也用这套，不再由设置指定）：<8GB → 4MB、
+    /// 8–32GB → 16MB、≥32GB → 64MB。
+    nonisolated static func blockSize(for totalBytes: UInt64) -> Int {
+        if totalBytes >= 32 * 1024 * 1024 * 1024 { return 64 * 1024 * 1024 }
+        if totalBytes >= 8 * 1024 * 1024 * 1024 { return 16 * 1024 * 1024 }
+        return 4 * 1024 * 1024
+    }
 
     @Published private(set) var tasks: [DownloadTask] = []
 
@@ -1024,7 +1039,6 @@ final class UploadEngine: ObservableObject {
     /// 取不到本地文件大小时建一个 failed 任务并返回其 id。
     @discardableResult
     func start(localURL: URL, destDir: String,
-               chunkSize: Int = UploadEngine.defaultChunkSize,
                parallelism: Int = UploadEngine.defaultParallelism) -> UUID {
         let name = localURL.lastPathComponent
         let destPath = joinPath(destDir, name)
@@ -1038,7 +1052,6 @@ final class UploadEngine: ObservableObject {
                                 totalBytes: 0, saveURL: localURL,
                                 parallelism: parallelism)
         task.direction = .upload
-        task.chunkSize = max(1, chunkSize)
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: localURL.path),
               let size = attrs[.size] as? NSNumber else {
             task.status = .failed
@@ -1047,6 +1060,8 @@ final class UploadEngine: ObservableObject {
             return task.id
         }
         task.totalBytes = size.uint64Value
+        // 分片大小按文件自动定（照 baidunetgo blockSizeFor），不再由设置指定。
+        task.chunkSize = Self.blockSize(for: task.totalBytes)
         if let state = UploadStateFile.load(for: localURL),
            state.localPath == localURL.path, state.totalBytes == task.totalBytes,
            state.chunkSize == task.chunkSize {

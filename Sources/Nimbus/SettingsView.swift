@@ -43,18 +43,6 @@ struct SettingsView: View {
         )
     }
 
-    /// 上传分片大小（4/8/16/32 MB），SegControl 用下标 Binding（照 themeSel/periodSel 写法）。
-    private var chunkSizeSel: Binding<Int> {
-        let opts = [4, 8, 16, 32]
-        return Binding(
-            get: { opts.firstIndex(of: state.uploadChunkSizeMB) ?? 0 },
-            set: { i in
-                state.uploadChunkSizeMB = opts[i]
-                state.saveSettings()
-            }
-        )
-    }
-
     /// 下载并发（2/4/8/12/16，默认 4），SegControl 用下标 Binding。
     private var downloadParallelismSel: Binding<Int> {
         let opts = [2, 4, 8, 12, 16]
@@ -180,7 +168,7 @@ struct SettingsView: View {
                         }
                     }
                     Divider().opacity(0.4)
-                    settingRow(title: "上传并发", desc: "默认 4") {
+                    settingRow(title: "上传并发", desc: "默认 4（分片大小按文件自动定：8GB 以下 4MB，8–32GB 16MB，32GB 以上 64MB）") {
                         HStack(spacing: 10) {
                             Text("\(state.uploadParallelism)")
                                 .font(.system(size: 14, weight: .semibold))
@@ -191,10 +179,6 @@ struct SettingsView: View {
                                 .labelsHidden()
                                 .onChange(of: state.uploadParallelism) { _ in state.saveSettings() }
                         }
-                    }
-                    Divider().opacity(0.4)
-                    settingRow(title: "上传分片大小", desc: "默认 4 MB") {
-                        SegControl(labels: ["4 MB", "8 MB", "16 MB", "32 MB"], selection: chunkSizeSel, glass: true)
                     }
                     Divider().opacity(0.4)
                     settingRow(title: "下载并发", desc: "默认 4（实测 12 并发 + 8MB 块最快；流媒体播放也用这组并发）") {
