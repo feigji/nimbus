@@ -165,10 +165,19 @@ struct SettingsView: View {
                         SegControl(labels: ["1 天", "7 天", "30 天", "永久"], selection: periodSel, glass: true)
                     }
                     Divider().opacity(0.4)
-                    settingRow(title: "毛玻璃程度", desc: "背景模糊与透明强度 · \(Int(state.glassLevel * 100))%") {
-                        Slider(value: $state.glassLevel, in: 0.3...1.0)
+                    settingRow(title: "窗口透明度", desc: "0% 纯白实底 · 60% 很透 · 当前 \(Int(state.windowTransparency * 100))%") {
+                        Slider(value: $state.windowTransparency, in: 0...0.6, step: 0.01)
                             .frame(width: 150)
-                            .onChange(of: state.glassLevel) { _ in state.saveSettings() }
+                            .onChange(of: state.windowTransparency) { _ in state.saveSettings() }
+                    }
+                    // 透明主题整窗本来就是全透，窗口透明度滑杆在该主题下置灰不可调（不写说明）。
+                    .disabled(state.theme == .transparent)
+                    .opacity(state.theme == .transparent ? 0.4 : 1)
+                    Divider().opacity(0.4)
+                    settingRow(title: "弹窗透明度", desc: "玻璃在 .regular 与 .clear 之间调节 · 当前 \(Int(state.popupTransparency * 100))%") {
+                        Slider(value: $state.popupTransparency, in: 0...0.6, step: 0.01)
+                            .frame(width: 150)
+                            .onChange(of: state.popupTransparency) { _ in state.saveSettings() }
                     }
                     Divider().opacity(0.4)
                     settingRow(title: "默认下载目录", desc: downloadDirPath) {

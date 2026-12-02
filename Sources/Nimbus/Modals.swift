@@ -103,20 +103,26 @@ private struct ModalCard<Content: View>: View {
         .padding(22)
         .frame(width: width)
         if #available(macOS 26, *) {
-            // v0.5.11（用户 2026-12-02 16:54 反馈：深色、浅色主题换成
-            // .clear 后弹窗不晶莹了——.clear 是背板玻璃，透明主题后面是
-            // 照片壁纸、颜色多，糊出来就透亮；深色/浅色后面是纯色底，没
-            // 颜色可透，就只剩一片白/一片黑。所以深色、浅色改用 .regular，
-            // 带一点霜和底色，在纯色底上也能看出来是玻璃、字也好读；
-            // 透明主题仍用 .clear，照片上就是想要的效果。两个变体都不
-            // 手调白底、模糊 px、饱和 %，模糊、饱和、亮度、亮边全由系统
-            // 自己做。圆角仍 22，阴影仍很轻。
+            // v0.5.12 弹窗透明度滑杆（0...0.6，默认 0 = 各主题现在的玻璃原样）：
+            // .glassEffect 没有不透明度参数，所以玻璃底单独铺一层、用 .regular
+            // 与 .clear 两层玻璃交叉淡变来调。浅色、深色：0% 是纯 .regular、
+            // 60% 是纯 .clear；透明主题本来就是 .clear，滑杆往右是往 .regular
+            // 加磨砂。内容只画一次、盖在玻璃底上面，玻璃只采背景、不动文字。
             // .glassEffect 是 macOS 26 才有的 API，部署目标 macOS 13，
             // 必须用 #available 守门；低于 macOS 26 回退到 v0.5.8 手调玻璃。
-            inner
-                .glassEffect(state.theme == .transparent ? Glass.clear : Glass.regular,
-                             in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .shadow(color: .black.opacity(0.10), radius: 12, y: 6)
+            let p = state.popupTransparency / 0.6
+            let regularOpacity = state.theme == .transparent ? p : (1 - p)
+            let clearOpacity = state.theme == .transparent ? (1 - p) : p
+            ZStack {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .opacity(regularOpacity)
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .opacity(clearOpacity)
+                inner
+            }
+            .shadow(color: .black.opacity(0.10), radius: 12, y: 6)
         } else {
             // macOS 26 以下的回退（v0.5.8 手调玻璃）——白底 12% 平铺 +
             // 顶部亮面，自身模糊 20px（thinMaterial，约 22px）、饱和 100%
@@ -126,7 +132,7 @@ private struct ModalCard<Content: View>: View {
                 .background(
                     ZStack {
                         RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .fill(Color.white.opacity(0.12))
+                            .fill(Color.white.opacity(0.12 * (1 - state.popupTransparency / 0.6)))
                         LinearGradient(colors: [Color.white.opacity(0.35), Color.white.opacity(0.0)],
                                        startPoint: .top, endPoint: .center)
                     }
