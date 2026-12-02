@@ -152,10 +152,6 @@ final class AppState: ObservableObject {
     /// 数据目录总大小（Cache + Logs + Transfers，设置页显示用）。
     @Published var dataSize: UInt64 = 0
     @Published var logoutArmed = false
-    /// 窗口透明度 0...0.6（默认 0 = 纯白实底，0.6 = 很透），存 settings.json 的 windowTransparency。
-    /// v0.5.12 替代旧“毛玻璃程度”（glassLevel 0.3...1.0）：背景不透明度约等于 1 减透明度，
-    /// 0% 时关掉透桌面的毛玻璃层、背景真正实底；60% 时背景只剩约 40% 不透明，超出老滑杆范围。
-    @Published var windowTransparency: Double = 0
     /// 弹窗透明度 0...0.6（默认 0 = 各主题现在的玻璃原样），存 settings.json 的 popupTransparency。
     /// v0.5.12：ModalCard 用 .regular / .clear 两层玻璃交叉淡变来实现（.glassEffect 没有不透明度参数）。
     @Published var popupTransparency: Double = 0
@@ -297,7 +293,6 @@ final class AppState: ObservableObject {
     private func loadSettings() {
         theme = .dark
         defaultPeriod = 7
-        windowTransparency = 0
         popupTransparency = 0
         guard let raw = try? String(contentsOf: settingsPath(), encoding: .utf8),
               let data = raw.data(using: .utf8),
@@ -310,14 +305,6 @@ final class AppState: ObservableObject {
         }
         if let p = jnum(jval(v, "period"))?.int64Value, [Int64(0), 1, 7, 30].contains(p) {
             defaultPeriod = p
-        }
-        // 窗口透明度（新键；老 settings.json 没有时，看有没有旧 "glass" 键，
-        // 有则按旧公式一次性换算：透明度 = 1 - 0.9*(0.55+0.45*glass)，夹到 0...0.6；
-        // 旧默认 0.65 换算后约 0.24。两个键都在时新键优先。）
-        if let t = jnum(jval(v, "windowTransparency"))?.doubleValue, t >= 0, t <= 0.6 {
-            windowTransparency = t
-        } else if let g = jnum(jval(v, "glass"))?.doubleValue, g >= 0.3, g <= 1.0 {
-            windowTransparency = min(max(1 - 0.9 * (0.55 + 0.45 * g), 0), 0.6)
         }
         // 弹窗透明度（新键；老 settings.json 没有时保持默认值 0 = 现在的样子）。
         if let t = jnum(jval(v, "popupTransparency"))?.doubleValue, t >= 0, t <= 0.6 {
@@ -351,7 +338,6 @@ final class AppState: ObservableObject {
         case .transparent: t = "transparent"
         }
         let v: [String: Any] = ["theme": t, "period": NSNumber(value: defaultPeriod),
-                                "windowTransparency": NSNumber(value: windowTransparency),
                                 "popupTransparency": NSNumber(value: popupTransparency),
                                 "uploadParallelism": NSNumber(value: uploadParallelism),
                                 "uploadChunkSizeMB": NSNumber(value: uploadChunkSizeMB),
