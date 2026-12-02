@@ -244,12 +244,12 @@ struct GlassActionBar: View {
     /// 不是胶囊），三个主题统一。
     private var barRadius: CGFloat { 20 }
 
-    /// v0.5.8（用户 2026-12-01 10:40 点选确认：周围 0px、弹窗
-    /// 12% / 20px、饱和 100%，缓存清除已确认没问题、不改）：深色/浅色
-    /// 主题用这套——白底 12% 平铺 + 顶部亮面；自身模糊 20px，用最接
-    /// 近的原生 material（thinMaterial，约 22px，贴近 20px 目标），饱
-    /// 和 100% 只作用在模糊层上、不动文字。v0.5.9 起透明主题改用苹果
-    /// 原生 Liquid Glass（.glassEffect），不再走这套手调玻璃。
+    /// v0.5.8 手调玻璃（用户 2026-12-01 10:40 点选确认：周围 0px、弹窗
+    /// 12% / 20px、饱和 100%）：白底 12% 平铺 + 顶部亮面；自身模糊
+    /// 20px，用最接近的原生 material（thinMaterial，约 22px，贴近
+    /// 20px 目标），饱和 100% 只作用在模糊层上、不动文字。v0.5.9 起
+    /// 透明主题改用苹果原生 Liquid Glass（.glassEffect），v0.5.10 起
+    /// 三个主题都用原生玻璃；这套手调参数现在只在 macOS 26 以下回退时用。
     private var tunedFill: Color { Color.white.opacity(0.12) }
     /// 玻璃版描边：1px 半透明亮边，上边最亮、往下渐暗，三个主题统一。
     private var tunedBorderColors: [Color] {
@@ -320,9 +320,10 @@ struct GlassActionBar: View {
         // （见本 struct 顶部注释）。
         let paddedBar = bar
             .padding(EdgeInsets(top: 12, leading: 24, bottom: 12, trailing: 14))
-        if state.theme == .transparent, #available(macOS 26, *) {
-            // v0.5.9（用户 2026-12-02 16:17 同意试苹果原生组件）：透明
-            // 主题的操作条也只用苹果 Liquid Glass——.glassEffect(.clear)，
+        if #available(macOS 26, *) {
+            // v0.5.10（用户 2026-12-02 16:41 确认 v0.5.9 透明主题的
+            // .clear 效果就是想要的，让深色、浅色主题也换成苹果的这个）：
+            // 三个主题的操作条全部只用苹果 Liquid Glass——.glassEffect(.clear)，
             // 不手调白底、模糊 px、饱和 %；模糊、饱和、亮度、亮边全由系统
             // 自己做，像 iPad 控制中心那样晶莹剔透。GlassEffectContainer
             // 包着整条，让条内多个玻璃元素需要时能正确合并；圆角仍 20，
@@ -334,10 +335,10 @@ struct GlassActionBar: View {
             .shadow(color: .black.opacity(shadowOpacity),
                     radius: shadowRadius, y: shadowY)
         } else {
-            // v0.5.8 手调玻璃：深色/浅色主题（用户 2026-12-02 16:00 确认
-            // 很好、一字不动），以及透明主题在 macOS 26 以下的回退——
-            // 白底 12% 平铺 + 顶部亮面；自身模糊 20px（thinMaterial，
-            // 约 22px，饱和 100% 只作用在模糊层上）；1px 半透明亮边。
+            // macOS 26 以下的回退（v0.5.8 手调玻璃）——白底 12% 平铺 +
+            // 顶部亮面；自身模糊 20px（thinMaterial，约 22px，饱和 100%
+            // 只作用在模糊层上）；1px 半透明亮边。macOS 26 上永远走上面
+            // 的原生玻璃。
             paddedBar
                 .background(
                     ZStack {
