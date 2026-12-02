@@ -80,12 +80,14 @@ struct PickerState {
     var navDirection = 1
 }
 
-/// 新建 / 编辑常用位置弹窗（v0.5.22）：演示页的做法——管理面板里点
-/// “新建常用位置”弹一个大框，第一行名字、第二行选路径、第三行选图标，
-/// 底部取消 / 保存；编辑已有位置也用同一个框。草稿存在 AppState
-/// （@Published），点保存才写回 tDestPresets 并存 settings.json。
+/// 新建 / 编辑常用位置的草稿（v0.5.23）：演示页的做法——管理面板里点
+/// “新建常用位置”在原地展开一张卡片（不是弹窗），第一行名字、第二行选
+/// 路径、第三行选图标，底部取消 / 保存；编辑已有位置也用同一张卡片。
+/// v0.5.22 曾用弹窗大框（PresetEditorModalView），用户 2026-12-03 反馈
+/// 弹窗不对、且框里再点“选择位置”又叠一个弹窗——这版弹窗整个拿掉。
+/// 草稿存在 AppState（@Published），点保存才写回 tDestPresets 并存
+/// settings.json；卡片开合是 TransferView 的本地 @State，不放这里。
 struct PresetEditorState {
-    var open = false
     var isAdding = false // true=新建，false=编辑已有
     var editingID: String? = nil
     var name = ""

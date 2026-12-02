@@ -17,7 +17,7 @@ struct ModalsOverlay: View {
     private var anyOpen: Bool {
         state.shareModal.open || state.picker.open || state.contentModal.open
             || state.newFolderOpen || state.detailModal.open || state.noticeOpen
-            || state.renameBuf != nil || state.deleteArmed || state.presetEditor.open
+            || state.renameBuf != nil || state.deleteArmed
     }
 
     var body: some View {
@@ -38,10 +38,6 @@ struct ModalsOverlay: View {
                 }
                 if state.picker.open {
                     PickerModalView()
-                        .transition(.opacity.combined(with: .offset(y: -14)))
-                }
-                if state.presetEditor.open {
-                    PresetEditorModalView()
                         .transition(.opacity.combined(with: .offset(y: -14)))
                 }
                 if state.contentModal.open {
@@ -72,7 +68,6 @@ struct ModalsOverlay: View {
         }
         .animation(.easeOut(duration: 0.2), value: state.shareModal.open)
         .animation(.easeOut(duration: 0.2), value: state.picker.open)
-        .animation(.easeOut(duration: 0.2), value: state.presetEditor.open)
         .animation(.easeOut(duration: 0.2), value: state.contentModal.open)
         .animation(.easeOut(duration: 0.2), value: state.newFolderOpen)
         .animation(.easeOut(duration: 0.2), value: state.detailModal.open)
@@ -98,10 +93,6 @@ struct ModalsOverlay: View {
             state.contentModal.open = false
         } else if state.picker.open {
             state.picker.open = false
-        } else if state.presetEditor.open {
-            // 选路径弹窗叠在编辑框上面时先关选路径的，再关编辑框
-            //（closeTop 一次只关一个，顺序与打开的层叠一致）。
-            state.presetEditor.open = false
         } else if state.shareModal.open {
             state.shareModal.open = false
         }
@@ -705,146 +696,6 @@ struct PickerModalView: View {
             // 改位置成功后不显示任何常驻提示（设计稿注释）。
             state.tDest = dest
         }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 新建 / 编辑常用位置弹窗（v0.5.22）：演示页的做法——管理面板里点
-// “新建常用位置”弹一个大框，第一行名字、第二行选路径、第三行选图标，
-// 底部取消 / 保存；编辑已有位置也用同一个框。不要之前那种把图标、名字、
-// 路径挤在一行的内联小表单。草稿存在 AppState.presetEditor，点保存才
-// 写回 tDestPresets 并存 settings.json；路径行的“选择…”打开文件夹
-// 选择器（PickerState.forPreset），选完只填草稿的路径。
-// ---------------------------------------------------------------------------
-
-struct PresetEditorModalView: View {
-    @EnvironmentObject var state: AppState
-
-    /// 常用位置可选的图标（SF Symbol，与演示页的图标选择一致）。
-    private let iconChoices = ["music.note", "film", "tv", "folder",
-                               "photo", "book", "gamecontroller", "arrow.down.circle"]
-
-    private var canSave: Bool {
-        !state.presetEditor.name.trimmingCharacters(in: .whitespaces).isEmpty
-            && !state.presetEditor.path.trimmingCharacters(in: .whitespaces).isEmpty
-    }
-
-    var body: some View {
-        ModalCard(width: 480) {
-            ModalHeader(title: state.presetEditor.isAdding ? "新建常用位置" : "编辑常用位置") {
-                state.presetEditor.open = false
-            }
-            VStack(alignment: .leading, spacing: 18) {
-                // 第一行：名字。
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("名字")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(state.pal.muted)
-                    TextField("如 电影", text: $state.presetEditor.name)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 14))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(state.pal.inputBg))
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(state.pal.inputStroke, lineWidth: 1))
-                }
-                // 第二行：路径（可手填，点“选择…”打开文件夹选择器现选）。
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("路径")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(state.pal.muted)
-                    HStack(spacing: 10) {
-                        TextField("/我的资源/Movie", text: $state.presetEditor.path)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 14))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(state.pal.inputBg))
-                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(state.pal.inputStroke, lineWidth: 1))
-                        Button("选择…") { openPathPicker() }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                    }
-                }
-                // 第三行：图标（排成一行，点选）。
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("图标")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(state.pal.muted)
-                    HStack(spacing: 10) {
-                        ForEach(iconChoices, id: \.self) { icon in
-                            Button {
-                                state.presetEditor.icon = icon
-                            } label: {
-                                Image(systemName: icon)
-                                    .font(.system(size: 18))
-                                    .foregroundColor(state.presetEditor.icon == icon
-                                                   ? state.pal.accent : state.pal.muted)
-                                    .frame(width: 42, height: 42)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                            .fill(state.presetEditor.icon == icon
-                                                  ? state.pal.accentSoft : state.pal.inputBg))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                            .strokeBorder(state.presetEditor.icon == icon
-                                                          ? state.pal.accent : state.pal.inputStroke,
-                                                          lineWidth: 1))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-                // 最下面：取消 / 保存。
-                HStack(spacing: 10) {
-                    Spacer()
-                    GhostButton(title: "取消") {
-                        state.presetEditor.open = false
-                    }
-                    PrimaryButton(title: "保存", enabled: canSave) {
-                        savePreset()
-                    }
-                }
-            }
-            .padding(.top, 16)
-        }
-    }
-
-    /// 路径行的“选择…”：打开文件夹选择器（forPreset 模式），选完只填
-    /// 草稿的路径，编辑框还开着；从草稿路径所在位置打开，没填过就从根目录。
-    private func openPathPicker() {
-        state.picker.forPreset = true
-        state.picker.forMove = false
-        state.picker.forCopy = false
-        state.picker.navDirection = 1
-        state.picker.cur = state.presetEditor.path.isEmpty ? "/" : state.presetEditor.path
-        state.picker.loaded = false
-        state.picker.open = true
-        state.loadDir(.picker)
-    }
-
-    /// 保存：新加的写进列表并选中它（演示页就是这么做的）；改的那条如果
-    /// 正被选中，存入位置跟着走新路径；随后写 settings.json、关弹窗。
-    private func savePreset() {
-        let name = state.presetEditor.name.trimmingCharacters(in: .whitespaces)
-        let path = state.presetEditor.path.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty, !path.isEmpty else { return }
-        if state.presetEditor.isAdding {
-            let preset = DestPreset(name: name, path: path, icon: state.presetEditor.icon)
-            state.tDestPresets.append(preset)
-            state.tDest = path
-        } else if let id = state.presetEditor.editingID,
-                  let idx = state.tDestPresets.firstIndex(where: { $0.id == id }) {
-            let wasSelected = state.tDest == state.tDestPresets[idx].path
-            state.tDestPresets[idx].name = name
-            state.tDestPresets[idx].path = path
-            state.tDestPresets[idx].icon = state.presetEditor.icon
-            if wasSelected { state.tDest = path }
-        }
-        state.saveSettings()
-        state.presetEditor.open = false
     }
 }
 

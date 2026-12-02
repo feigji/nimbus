@@ -16,7 +16,8 @@ import SwiftUI
 ///   行整行可点（.contentShape + 悬停提亮），点按只改 tDest 一个值，
 ///   勾号、高亮全由它派生；管理面板改成草稿表单，点保存才写回
 ///   （v0.5.20 直接绑数组，敲字就丢焦点）。
-/// - 一个大转存按钮：选了文件就转存选中，没选就转存整包；结果只有一行字
+/// - 一个通栏大转存按钮（v0.5.23）：“开始转存（N 项，共 X GB）”，没选
+///   显示“开始转存（整包）”，高 52pt；结果只有一行字
 ///   （成功“已存入 N 个文件”+ OK，失败“转存失败”+ Clear，点按即整页清空），
 ///   没有任务卡、没有历史。失败一律中性灰，绝不用红字。
 /// - 标题下面没有副标题小字（v0.5.21 拿掉）。
@@ -38,13 +39,24 @@ import SwiftUI
 ///   新列表回来才滑过去。③ 底下“转存整包 / 全选 / 清空勾选”那排按钮
 ///   整个删掉（演示页根本没有）：全选改成文件列表头“共 N 项”旁边一个
 ///   “全选”，点一下全选、再点一下取消全选；转存只留步骤 3 存入位置那
-///   里的大按钮（没选显示“转存整包”，选了显示“转存选中（N）”，逻辑
-///   不变）；清页面只用链接框右边的 ×。④ 版式放宽松（用户 23:32）：
+///   里的大按钮（没选显示“开始转存（整包）”，选了显示“开始转存
+///   （N 项，共 X GB）”，v0.5.23 改的文案，逻辑不变）；清页面只用链接框右边的 ×。④ 版式放宽松（用户 23:32）：
 ///   存入位置卡片与行按演示页的上下结构重排——行够高够宽，名字在上、
 ///   路径在下、图标在左放大，行距、卡片内边距都加大；新建 / 编辑常用位置
-///   按演示页弹一个大框（Modals.PresetEditorModalView：第一行名字、第二行
-///   选路径、第三行图标一排点选，底部取消 / 保存），不要内联小表单；
+///   当时按演示页弹一个大框（v0.5.22 的做法），v0.5.23 已改成在管理面板
+///   里原地展开卡片（弹窗不对、还会叠弹窗，见上面 v0.5.23 一条）；
 ///   整页各块间距、输入框、文件行、按钮都同步放大。
+/// - v0.5.23（用户 2026-12-03 实测）：① 新建 / 编辑常用位置不再弹
+///   弹窗大框——v0.5.22 的 PresetEditorModalView 整个拿掉，管理面板里点
+///   “新建常用位置”在原地展开一张卡片（0.3s 滑入淡入），第一行名字、
+///   第二行路径、第三行图标一排点选，底部取消 / 保存；编辑已有位置也
+///   用同一张卡片，草稿还在 AppState.presetEditor，点保存才写回。
+///   ② 路径行的“选择…”不再叠第二个弹窗：卡片已经在页面里、不再是弹窗，
+///   点“选择…”只开文件夹选择器（PickerModalView，forPreset 模式）这
+///   一个浮层，选完只填草稿路径、不改存入位置；不用 NSOpenPanel——它只
+///   能选本机路径，存入位置是百度网盘路径，选本机路径存下来转存必失败。
+///   ③ 转存按钮按演示页改成一个通栏大按钮：“开始转存（N 项，共 X GB）”，
+///   没选显示“开始转存（整包）”，高 52pt、通栏；原来右下角那个小按钮拿掉。
 /// - 文件图标与文件页同一套 FileGlyph（苹果原生 Finder 图标），按钮全部用
 ///   苹果原生样式（.borderedProminent / .bordered / .plain），不用
 ///   Theme.swift 的手绘按钮壳；展开、结果行都有淡入淡出，不生硬。
@@ -55,6 +67,9 @@ struct TransferView: View {
 
     /// 常用位置管理面板是否展开。
     @State private var showDestManager = false
+    /// 新建 / 编辑常用位置的卡片是否展开（v0.5.23）：卡片在管理面板里原地
+    /// 展开，不再是弹窗；草稿在 AppState.presetEditor，点保存才写回。
+    @State private var showPresetEditor = false
     /// 上一次自动加载过的链接：避免同一条链接反复触发；清空链接后重置。
     @State private var lastAutoLoadedURL = ""
     /// 待执行的自动加载（防抖 0.6 秒）：边打字边触发会反复重载。
@@ -130,8 +145,13 @@ struct TransferView: View {
         state.tDest = path
     }
 
+    /// 大转存按钮的文案（v0.5.23，演示页原样）：“开始转存（N 项，共 X GB）”，
+    /// 没选显示“开始转存（整包）”。按钮通栏、高 52pt，原来右下角那个
+    /// 小按钮拿掉。
     private var transferTitle: String {
-        hasSelection ? "转存选中（\(state.tSelected.count)）" : "转存整包"
+        hasSelection
+            ? "开始转存（\(state.tSelected.count) 项，共 \(fmtSize(selectedSize))）"
+            : "开始转存（整包）"
     }
 
     var body: some View {
@@ -158,15 +178,15 @@ struct TransferView: View {
 
                     VStack(alignment: .leading, spacing: 0) {
                         destCard
-                        // 转存只留这一个大按钮（v0.5.22）：底下“转存整包 /
-                        // 全选 / 清空勾选”那排整个删掉，演示页根本没有。
-                        // 没选文件显示“转存整包”，选了显示“转存选中（N）”，
-                        // 逻辑不变；清页面只用链接框右边的 ×。
+                        // 转存按钮（v0.5.23，演示页原样）：一个通栏大按钮，
+                        // 高 52pt；选了显示“开始转存（N 项，共 X GB）”，
+                        // 没选显示“开始转存（整包）”。原来右下角那个小按钮拿掉。
                         Button(transferTitle) { startTransfer() }
                             .buttonStyle(.borderedProminent)
+                            .font(.system(size: 16, weight: .semibold))
                             .controlSize(.large)
                             .disabled(busy || urlText.isEmpty)
-                            .frame(maxWidth: .infinity)
+                            .frame(maxWidth: .infinity, minHeight: 52)
                             .padding(.top, 20)
                     }
                     .transition(.opacity)
@@ -423,10 +443,11 @@ struct TransferView: View {
         state.loadDir(.picker)
     }
 
-    /// 常用位置管理面板（v0.5.22）：列表（编辑、删除）+ “新建常用位置”
-    /// 按钮。新建 / 编辑都走弹窗大框（Modals.PresetEditorModalView，
+    /// 常用位置管理面板（v0.5.23）：列表（编辑、删除）+ “新建常用位置”
+    /// 按钮。新建 / 编辑在原地展开一张卡片（presetEditorCard，第一行
+    /// 名字、第二行路径、第三行图标，底部取消 / 保存），不再弹弹窗；
     /// 草稿在 AppState.presetEditor，点保存才写回 tDestPresets 并存
-    /// settings.json）；不要内联小表单，之前那版边打字边改设置、输入框
+    /// settings.json；不要内联小表单，之前那版边打字边改设置、输入框
     /// 反复丢焦点，没法正常改名改路径。
     private var destManagerPanel: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -479,40 +500,186 @@ struct TransferView: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 6)
             }
-            // 新建 / 编辑走弹窗大框（v0.5.22，见 Modals.PresetEditorModalView）：
-            // 点“新建常用位置”弹一个大框，第一行名字、第二行选路径、第三行
-            // 选图标，底部取消 / 保存；不要之前那种把图标、名字、路径挤在
-            // 一行的内联小表单。编辑已有位置也用同一个框。
+            // 新建 / 编辑在原地展开一张卡片（v0.5.23）：点“新建常用位置”
+            // 在下面展开 presetEditorCard，第一行名字、第二行选路径、第三行
+            // 选图标，底部取消 / 保存；不要弹窗，之前那版弹大框、框里再点
+            // “选择…”又叠一个弹窗，两个弹窗重叠了。编辑已有位置也用同一张卡片。
             Button("新建常用位置") {
                 state.presetEditor = PresetEditorState(
-                    open: true, isAdding: true, editingID: nil,
+                    isAdding: true, editingID: nil,
                     name: "", path: "/我的资源/", icon: "folder")
+                withAnimation(.easeInOut(duration: 0.3)) { showPresetEditor = true }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
             .padding(.horizontal, 20)
+
+            if showPresetEditor {
+                presetEditorCard
+            }
         }
         .padding(.bottom, 8)
         .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
-    /// 打开编辑弹窗（v0.5.22）：把现有值抄进 AppState 的编辑框草稿，
-    /// 弹大框编辑；保存逻辑在 Modals.PresetEditorModalView.savePreset，
-    /// 点保存才写回。内联小表单已经删掉，不要再加回来。
+    /// 打开编辑卡片（v0.5.23）：把现有值抄进 AppState 的编辑框草稿，
+    /// 在管理面板里原地展开卡片编辑；点保存才写回。不要弹窗。
     private func openPresetEditor(_ preset: DestPreset) {
         state.presetEditor = PresetEditorState(
-            open: true, isAdding: false, editingID: preset.id,
+            isAdding: false, editingID: preset.id,
             name: preset.name, path: preset.path, icon: preset.icon)
+        withAnimation(.easeInOut(duration: 0.3)) { showPresetEditor = true }
     }
 
     /// 删一个常用位置：正被选中的被删了，存入位置回到不选任何文件夹。
-    /// 如果编辑框正开着这一条，一并关掉（草稿里那条已经没了）。
+    /// 如果编辑卡片正开着这一条，一并收起（草稿里那条已经没了）。
     private func deletePreset(_ preset: DestPreset) {
         let wasSelected = selectedPreset?.id == preset.id
         state.tDestPresets.removeAll { $0.id == preset.id }
         if wasSelected { state.tDest = "" }
-        if state.presetEditor.editingID == preset.id { state.presetEditor.open = false }
+        if state.presetEditor.editingID == preset.id {
+            withAnimation(.easeInOut(duration: 0.25)) { showPresetEditor = false }
+        }
         state.saveSettings()
+    }
+
+    /// 常用位置可选的图标（SF Symbol，与演示页的图标选择一致）。
+    private let presetIconChoices = ["music.note", "film", "tv", "folder",
+                                     "photo", "book", "gamecontroller", "arrow.down.circle"]
+
+    private var canSavePreset: Bool {
+        !state.presetEditor.name.trimmingCharacters(in: .whitespaces).isEmpty
+            && !state.presetEditor.path.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    /// 新建 / 编辑常用位置的卡片（v0.5.23）：在管理面板里原地展开，
+    /// 不是弹窗。上下结构——第一行名字、第二行路径（可手填，点“选择…”
+    /// 打开文件夹选择器现选）、第三行图标排成一行点选，底部取消 / 保存。
+    /// 路径行的“选择…”只开文件夹选择器（PickerModalView，forPreset 模式）
+    /// 这一个浮层——卡片本身在页面里不是弹窗，两个弹窗重叠的问题就没了；
+    /// 选完只填草稿路径，存入位置 tDest 不动。不用 NSOpenPanel：它只能选
+    /// 本机路径，存入位置是百度网盘路径，选了本机路径存下来转存必失败。
+    private var presetEditorCard: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text(state.presetEditor.isAdding ? "新建常用位置" : "编辑常用位置")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(state.pal.text)
+            // 第一行：名字。
+            VStack(alignment: .leading, spacing: 8) {
+                Text("名字")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(state.pal.muted)
+                TextField("如 电影", text: $state.presetEditor.name)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 14))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(state.pal.inputBg))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(state.pal.inputStroke, lineWidth: 1))
+            }
+            // 第二行：路径（可手填，点“选择…”打开文件夹选择器现选）。
+            VStack(alignment: .leading, spacing: 8) {
+                Text("路径")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(state.pal.muted)
+                HStack(spacing: 10) {
+                    TextField("/我的资源/Movie", text: $state.presetEditor.path)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 14))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(state.pal.inputBg))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(state.pal.inputStroke, lineWidth: 1))
+                    Button("选择…") { openPathPicker() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+            }
+            // 第三行：图标（排成一行，点选）。
+            VStack(alignment: .leading, spacing: 8) {
+                Text("图标")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(state.pal.muted)
+                HStack(spacing: 10) {
+                    ForEach(presetIconChoices, id: \.self) { icon in
+                        Button {
+                            state.presetEditor.icon = icon
+                        } label: {
+                            Image(systemName: icon)
+                                .font(.system(size: 18))
+                                .foregroundColor(state.presetEditor.icon == icon
+                                               ? state.pal.accent : state.pal.muted)
+                                .frame(width: 42, height: 42)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .fill(state.presetEditor.icon == icon
+                                              ? state.pal.accentSoft : state.pal.inputBg))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .strokeBorder(state.presetEditor.icon == icon
+                                                      ? state.pal.accent : state.pal.inputStroke,
+                                                      lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            // 最下面：取消 / 保存。
+            HStack(spacing: 10) {
+                Spacer()
+                Button("取消") {
+                    withAnimation(.easeInOut(duration: 0.25)) { showPresetEditor = false }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                Button("保存") { savePreset() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(!canSavePreset)
+            }
+        }
+        .cardStyle(state.pal, padding: 18)
+        .padding(.horizontal, 20)
+        .padding(.top, 6)
+        .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+
+    /// 路径行的“选择…”：打开文件夹选择器（forPreset 模式），选完只填
+    /// 草稿的路径，存入位置 tDest 不动；卡片在页面里不是弹窗，文件夹
+    /// 选择器是屏幕上唯一一个浮层，不会再有两个弹窗重叠。
+    private func openPathPicker() {
+        state.picker.forPreset = true
+        state.picker.forMove = false
+        state.picker.forCopy = false
+        state.picker.navDirection = 1
+        state.picker.cur = state.presetEditor.path.isEmpty ? "/" : state.presetEditor.path
+        state.picker.loaded = false
+        state.picker.open = true
+        state.loadDir(.picker)
+    }
+
+    /// 保存：新加的写进列表并选中它（演示页就是这么做的）；改的那条如果
+    /// 正被选中，存入位置跟着走新路径；随后写 settings.json、收起卡片。
+    private func savePreset() {
+        let name = state.presetEditor.name.trimmingCharacters(in: .whitespaces)
+        let path = state.presetEditor.path.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, !path.isEmpty else { return }
+        if state.presetEditor.isAdding {
+            let preset = DestPreset(name: name, path: path, icon: state.presetEditor.icon)
+            state.tDestPresets.append(preset)
+            state.tDest = path
+        } else if let id = state.presetEditor.editingID,
+                  let idx = state.tDestPresets.firstIndex(where: { $0.id == id }) {
+            let wasSelected = state.tDest == state.tDestPresets[idx].path
+            state.tDestPresets[idx].name = name
+            state.tDestPresets[idx].path = path
+            state.tDestPresets[idx].icon = state.presetEditor.icon
+            if wasSelected { state.tDest = path }
+        }
+        state.saveSettings()
+        withAnimation(.easeInOut(duration: 0.25)) { showPresetEditor = false }
     }
 
     // ------------------------------------------------------------------
@@ -783,6 +950,7 @@ struct TransferView: View {
         pendingAutoLoad?.cancel()
         pendingAutoLoad = nil
         lastAutoLoadedURL = ""
+        showPresetEditor = false
         state.clearTransferPage()
     }
 }
