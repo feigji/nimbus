@@ -626,8 +626,10 @@ struct FilesGridView: View {
         // 由行自己的 onTapGesture（更深层级）优先处理，不会误清；
         // 空白处（行之间、列表下方）点按落到这里，清掉 fSelected。
         // 右键空白处的上传/新建入口（BlankContextMenu）不受影响。
+        // v0.5.15：弹窗打开时这里让路——点空白处该关弹窗（走 ModalsOverlay
+        // 的点按层），不能由这里抢走点按只清选中。
         .contentShape(Rectangle())
-        .onTapGesture { state.clearSelection() }
+        .onTapGesture { if !state.anyModalOpen { state.clearSelection() } }
         .contextMenu { BlankContextMenu() }
     }
 
@@ -712,8 +714,9 @@ struct FilesListView: View {
             .padding(.bottom, 8)
         }
         // 点空白处取消选中（与网格同理：行上的点按由行手势优先处理）。
+        // v0.5.15：弹窗打开时这里让路，点空白处关弹窗（见上面列表同款守卫）。
         .contentShape(Rectangle())
-        .onTapGesture { state.clearSelection() }
+        .onTapGesture { if !state.anyModalOpen { state.clearSelection() } }
         .contextMenu { BlankContextMenu() }
     }
 

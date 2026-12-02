@@ -126,6 +126,14 @@ final class AppState: ObservableObject {
     @Published var picker = PickerState()
     @Published var contentModal = ContentModalState()
 
+    /// 是否有任何弹窗打开（8 个弹窗共用，与 ModalsOverlay.anyOpen 同一套
+    /// 判定）。v0.5.15：文件列表的空白点按在弹窗打开时要让路——点空白处
+    /// 该关弹窗，不该清选中；见 FilesView 两处 onTapGesture 的守卫。
+    var anyModalOpen: Bool {
+        shareModal.open || picker.open || contentModal.open
+            || newFolderOpen || detailModal.open || noticeOpen
+            || renameBuf != nil || deleteArmed
+    }
     // 转存页
     @Published var tURL = ""
     @Published var tPwd = ""

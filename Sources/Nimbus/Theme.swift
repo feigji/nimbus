@@ -193,14 +193,15 @@ struct VisualEffectView: NSViewRepresentable {
 struct BackgroundView: View {
     let pal: Palette
     let dark: Bool
-    /// 窗口透明度 0...0.6（设置页滑杆，默认 0 = 纯白实底）：渐变和柔光都随
-    /// 透明度淡到零——0% 时全实、桌面一点也透不进来；60% 时渐变和柔光
-    /// 全淡没了，只剩透明窗口底，桌面清晰地透上来，中间不再多一层雾。
-    /// v0.5.14 更正：原来渐变只收到 40% 就停了（1 减透明度），半透白底
-    /// 加柔光蒙在清晰桌面上，整页还是像蒙了一层雾；用户 2026-12-02 19:12
-    /// 说：外层主窗口加弹窗总共就两个窗口，雾是夹在中间多出来的一个窗口，
-    /// 得去掉。滑杆保留（0–60%，默认 0%），只改淡到零。
-    /// v0.5.13 已拿掉 VisualEffectView，仍不铺。
+    /// 窗口透明度 0...0.6（设置页滑杆，默认 0 = 纯白实底）：背景不透明度
+    /// = 1 − 透明度 / 0.6，0% 时全实、60% 时全透、桌面清晰地透上来。
+    /// v0.5.15：浅色、深色主题的背景改成一块纯色平铺，不再是渐变加柔光——
+    /// 用户 2026-12-02 19:30 问“纯白为什么还感觉有点透”：0% 时画的根本
+    /// 不是纯白，是浅灰渐变（240,241,247 → 228,230,238 → 216,218,228）
+    /// 加三团蓝紫青柔光，盖在 isOpaque=false 的窗口上，看着就是发灰、发透。
+    /// 现在浅色是纯白 255，深色是它原来的中间调 43,40,51；渐变和柔光
+    /// 的代码整个拿掉（它们就是雾的来源）。透明主题不变（整窗全透）。
+    /// v0.5.13 已拿掉 VisualEffectView，仍不铺；v0.5.14 的淡到零保留。
     var transparency: Double = 0
     /// 透明主题（2026-11-30）：整窗纯透明，像系统标题栏那条一样——
     /// 毛玻璃、渐变、柔光全关，桌面和后面的窗口直接透上来，字和控件
@@ -211,46 +212,13 @@ struct BackgroundView: View {
 
     var body: some View {
         // 背景实度 = 1 - 透明度 / 0.6：0% 透明时为 1（全实），60% 透明时为 0
-        // （渐变、柔光全淡没，不再留一层半透白雾）。
+        // （只剩透明窗口底，桌面清晰透上来，中间不再多一层雾）。
         // 不铺 VisualEffectView：它把透进来的桌面糊掉，是整页起雾的根因之一。
         let solid = 1.0 - transparency / 0.6
-        ZStack {
-            LinearGradient(
-                colors: dark
-                    ? [Palette.rgba(58, 53, 66), Palette.rgba(43, 40, 51), Palette.rgba(35, 32, 40)]
-                    : [Palette.rgba(240, 241, 247), Palette.rgba(228, 230, 238), Palette.rgba(216, 218, 228)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+        // 纯色平铺：浅色纯白 255，深色中间调 43,40,51（原来渐变的中段）。
+        (dark ? Palette.rgba(43, 40, 51) : Palette.rgba(255, 255, 255))
             .opacity(transparent ? 0 : solid)
-            GeometryReader { geo in
-                let w = geo.size.width
-                let h = geo.size.height
-                // 透明主题下柔光全关，整窗只剩毛玻璃。
-                let glowScale = transparent ? 0.0 : 1.0
-                ZStack {
-                    glow(color: pal.glowBlue, opacity: (dark ? 0.20 : 0.35) * solid * glowScale)
-                        .frame(width: 560, height: 400)
-                        .position(x: w * 0.78, y: h * 0.30)
-                    glow(color: pal.glowPurple, opacity: (dark ? 0.14 : 0.30) * solid * glowScale)
-                        .frame(width: 500, height: 370)
-                        .position(x: w * 0.55, y: h * 0.85)
-                    glow(color: pal.glowTeal, opacity: (dark ? 0.10 : 0.28) * solid * glowScale)
-                        .frame(width: 400, height: 300)
-                        .position(x: w * 0.30, y: h * 0.60)
-                }
-            }
-        }
-        .ignoresSafeArea()
-    }
-
-    private func glow(color: Color, opacity: Double) -> some View {
-        RadialGradient(
-            colors: [color.opacity(opacity), color.opacity(0)],
-            center: .center,
-            startRadius: 0,
-            endRadius: 260
-        )
+            .ignoresSafeArea()
     }
 }
 

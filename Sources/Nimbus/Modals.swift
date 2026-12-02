@@ -2,10 +2,15 @@ import SwiftUI
 import AppKit
 
 /// 弹窗层：只有弹窗卡片本身，0.2 秒淡入 + 窗体轻微上浮（照设计稿与 Rust 版动画手感）
-/// v0.5.13：全窗遮罩层整个拿掉——以前弹窗一开，整个窗口上就盖一层透明遮罩，
-/// 点外面由它接住，点按还总被文件列表自己的空白点按抢走，点了也没反应、看着
-/// 像卡住。现在只弹卡片：窗外点按直接落到后面的文件列表上，弹窗只由右上角
-/// × 或自己的关闭动作关掉，不再铺任何遮罩、也不加压暗或模糊。
+/// v0.5.15：点空白处关弹窗回来了——主窗口加弹窗总共就两个窗口，点弹窗
+/// 外面的空白处就关掉最上面那个（× 也还能关）。接住点按的是一层完全看不
+/// 见的点按层：不压暗、不模糊、不留任何可见的东西，只接点按。
+/// v0.5.12 的教训：当时 Color.clear 遮罩的 onTapGesture 总被文件列表自己
+/// 的空白点按（clearSelection）抢走，点了没反应。所以这版两处一起改：
+/// （1）这层用黑 0.001（肉眼与全清无异，但它是真实画出来的颜色，命中
+/// 测试一定能接住点按，不像 Color.clear 那样可能被当作“没有内容”跳过）；
+/// （2）FilesView 两处空白点按在弹窗打开时直接让路（见 AppState.anyModalOpen）。
+/// v0.5.13 拿掉的是可见的遮罩层，这层只接点按、什么也不显示，不算铺回来。
 struct ModalsOverlay: View {
     @EnvironmentObject var state: AppState
 
@@ -18,6 +23,15 @@ struct ModalsOverlay: View {
     var body: some View {
         ZStack {
             if anyOpen {
+                // 点按层（v0.5.15）：盖满整个窗口，只接弹窗外的点按、关最上面
+                // 一个弹窗；黑 0.001，视觉上就是一层清，不压暗、不模糊，
+                // 不留雾。必须画在 8 个弹窗卡片下面，卡片上的点按不受影响。
+                Color.black.opacity(0.001)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .transition(.opacity)
+                    .onTapGesture { closeTop() }
+
                 if state.shareModal.open {
                     ShareModalView()
                         .transition(.opacity.combined(with: .offset(y: -14)))
@@ -60,6 +74,28 @@ struct ModalsOverlay: View {
         .animation(.easeOut(duration: 0.2), value: state.noticeOpen)
         .animation(.easeOut(duration: 0.2), value: state.renameBuf != nil)
         .animation(.easeOut(duration: 0.2), value: state.deleteArmed)
+    }
+
+    /// 关最上面一个弹窗（v0.5.15 从 v0.5.12 恢复：点空白处关弹窗走这里）。
+    /// 顺序与各弹窗 × 的关闭动作一致，一次只关一个。
+    private func closeTop() {
+        if state.renameBuf != nil {
+            state.renameBuf = nil
+        } else if state.deleteArmed {
+            state.deleteArmed = false
+        } else if state.noticeOpen {
+            state.noticeOpen = false
+        } else if state.detailModal.open {
+            state.detailModal.open = false
+        } else if state.newFolderOpen {
+            state.newFolderOpen = false
+        } else if state.contentModal.open {
+            state.contentModal.open = false
+        } else if state.picker.open {
+            state.picker.open = false
+        } else if state.shareModal.open {
+            state.shareModal.open = false
+        }
     }
 }
 
