@@ -1,15 +1,23 @@
 import SwiftUI
 
-/// 转存页 v0.5.20 重写（按演示页 zhuan-cun-xin-liu-cheng 的定稿逻辑）：
+/// 转存页 v0.5.21（按演示页 zhuan-cun-xin-liu-cheng 的定稿逻辑，逐字照做）：
+/// - 步骤顺序：① 粘贴链接 → ② 选择文件 → ③ 存入位置；一开始只显示
+///   步骤 1，链接识别出来、分享加载完，步骤 2、3 才滑出来（v0.5.20 把
+///   顺序放反了、又一开始全摊开，不对）。
 /// - 粘贴链接自动识别提取码、自动加载分享内容，没有“浏览”按钮；
 ///   链接框右端 × 一键清空整页（链接、提取码、列表、勾选、存入位置全回初始）。
 /// - 勾选框与行分开点：点框只勾选，点文件夹名进目录、点文件名勾选，
 ///   0.25 秒延迟的老 hack 拿掉；面包屑回上级；实时“已选 N 项，共 X GB”。
-/// - 存入位置是常用预设（音乐/视频，右上角齿轮管理：新建、改名、改路径、
-///   换图标，存在 settings.json），最下面永远是手动选择。
+/// - 存入位置第一行永远是根文件夹（/，默认选中），常用位置只由用户在
+///   管理面板里建——软件不自带音乐、视频（v0.5.20 自带的两个默认值拿掉，
+///   老设置里残留的也一并清掉）；最下面永远是手动选择。行整行可点
+///   （.contentShape + 悬停提亮），点按只改 tDest 一个值，勾号、高亮全由
+///   它派生；管理面板改成草稿表单，点保存才写回（v0.5.20 直接绑数组，
+///   敲字就丢焦点）。
 /// - 一个大转存按钮：选了文件就转存选中，没选就转存整包；结果只有一行字
 ///   （成功“已存入 N 个文件”+ OK，失败“转存失败”+ Clear，点按即整页清空），
 ///   没有任务卡、没有历史。失败一律中性灰，绝不用红字。
+/// - 标题下面没有副标题小字（v0.5.21 拿掉）。
 /// - 文件图标与文件页同一套 FileGlyph（苹果原生 Finder 图标），按钮全部用
 ///   苹果原生样式（.borderedProminent / .bordered / .plain），不用
 ///   Theme.swift 的手绘按钮壳；展开、结果行都有淡入淡出，不生硬。
@@ -24,6 +32,18 @@ struct TransferView: View {
     @State private var lastAutoLoadedURL = ""
     /// 待执行的自动加载（防抖 0.6 秒）：边打字边触发会反复重载。
     @State private var pendingAutoLoad: DispatchWorkItem?
+    /// 悬停在哪个存入位置行上（行 id = 路径；手动选择是 "manual"）：
+    /// 行要有看得见的悬停反馈，点下去才知道点到了（v0.5.20 的行没有任何
+    /// 悬停反馈，看着像点不动）。
+    @State private var hoveredDestRow: String? = nil
+    /// 正在编辑的常用位置 id（nil = 没在编辑）；新加时 isAddingPreset = true。
+    @State private var editingPresetID: String? = nil
+    @State private var isAddingPreset = false
+    /// 编辑草稿：只在点“保存”时写回，边打字边改 @Published 数组会让
+    /// TextField 反复丢焦点（v0.5.20 管理面板的毛病）。
+    @State private var draftName = ""
+    @State private var draftPath = ""
+    @State private var draftIcon = "folder"
 
     /// 常用位置可选的图标（SF Symbol，由用户在管理面板里挑）。
     private let destIconChoices = ["music.note", "film", "tv", "folder",
@@ -44,6 +64,31 @@ struct TransferView: View {
         state.tDestPresets.first { $0.path == state.tDest }
     }
 
+    /// 分享已加载（步骤 2、3 的出现条件）：列表回来了——有文件，
+    /// 或是空目录 / 浏览失败的消息。加载中（两项都空）时页面只有步骤 1。
+    private var shareLoaded: Bool {
+        !state.tItems.isEmpty || !state.tListMsg.isEmpty
+    }
+
+    /// 根文件夹是否选中：tDest 是 "/" 且没有同路径的常用预设抢了选中态。
+    private var isRootSelected: Bool { state.tDest == "/" && selectedPreset == nil }
+    /// 手动选择是否选中：tDest 既不是 "/" 也不是任何常用预设的路径。
+    private var isManualSelected: Bool { selectedPreset == nil && state.tDest != "/" }
+
+    /// 手动选择行的副标题：选中时显示当前存入位置，未选中时显示“选择文件夹…”。
+    private var manualSub: String {
+        if isManualSelected {
+            return state.tDest == BDPAN_ZONE ? "我的应用数据 / bdpan" : state.tDest
+        }
+        return "选择文件夹…"
+    }
+
+    /// 选一个存入位置：唯一入口，点按只改 tDest 这一个值，
+    /// 选中态（勾号、高亮）全由 tDest 派生，不另存一份选中状态。
+    private func selectDestination(_ path: String) {
+        state.tDest = path
+    }
+
     private var transferTitle: String {
         hasSelection ? "转存选中（\(state.tSelected.count)）" : "转存整包"
     }
@@ -51,20 +96,46 @@ struct TransferView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                PageTitle(title: "转存", sub: "粘贴别人分享的链接，挑好文件，一键存进你的网盘")
+                // 标题下面没有副标题小字（v0.5.21 拿掉）。
+                PageTitle(title: "转存")
 
+                // 步骤 1：粘贴链接。一开始页面只有这一步。
+                stepLabel(number: "①", title: "粘贴链接")
+                    .padding(.top, 12)
                 linkRow
-                destCard
-                breadcrumbRow
-                fileTree
-                transferButtons
+
+                // 步骤 2、3：链接识别出来、分享加载完才出现（shareLoaded），
+                // 之前页面上没有这两块，不是全摊开。
+                if shareLoaded {
+                    VStack(alignment: .leading, spacing: 0) {
+                        stepLabel(number: "②", title: "选择文件")
+                            .padding(.top, 16)
+                        breadcrumbRow
+                        fileTree
+                    }
+                    .transition(.opacity)
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        destCard
+                        transferButtons
+                    }
+                    .transition(.opacity)
+                }
                 resultLine
             }
             // 各页整体往上提：内容区顶部内边距 22→10（左右 24、下边 24 不变）。
             .padding(EdgeInsets(top: 10, leading: 24, bottom: 24, trailing: 24))
+            .animation(.easeInOut(duration: 0.3), value: shareLoaded)
             .onChange(of: state.tURL) { _ in scheduleAutoLoad() }
             .onChange(of: busy) { _ in if !busy { tryAutoLoad() } }
         }
+    }
+
+    /// 步骤小标题（演示页的 ①②③）：一节一个，不跟卡片里的标题重复。
+    private func stepLabel(number: String, title: String) -> some View {
+        Text("\(number) \(title)")
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundColor(state.pal.muted)
     }
 
     // ------------------------------------------------------------------
@@ -174,18 +245,22 @@ struct TransferView: View {
     }
 
     // ------------------------------------------------------------------
-    // 存入位置：常用预设 + 永远在最下面的手动选择 + 右上角齿轮管理
+    // 存入位置：根文件夹（第一行，默认选中）+ 用户自建的常用预设 +
+    // 永远在最下面的手动选择 + 右上角齿轮管理
     // ------------------------------------------------------------------
 
     private var destCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
-                Text("存入位置")
+                Text("③ 存入位置")
                     .font(.system(size: 14))
                     .foregroundColor(state.pal.muted)
                 Spacer()
                 Button {
-                    withAnimation(.easeInOut(duration: 0.25)) { showDestManager.toggle() }
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        showDestManager.toggle()
+                        if !showDestManager { closePresetEditor() }
+                    }
                 } label: {
                     Image(systemName: "gearshape")
                         .font(.system(size: 14))
@@ -197,17 +272,20 @@ struct TransferView: View {
             .padding(.horizontal, 15)
             .padding(.top, 12)
 
+            // 根文件夹永远是第一行，默认选中；常用位置只由用户自己建，
+            // 软件不自带任何预设；手动选择永远在最下面。
+            destRow(id: "/", icon: "folder", name: "根文件夹", sub: "/",
+                    selected: isRootSelected) {
+                selectDestination("/")
+            }
             ForEach(state.tDestPresets) { preset in
-                destRow(icon: preset.icon, name: preset.name, sub: preset.path,
+                destRow(id: preset.id, icon: preset.icon, name: preset.name, sub: preset.path,
                         selected: selectedPreset?.id == preset.id) {
-                    state.tDest = preset.path
+                    selectDestination(preset.path)
                 }
             }
-            destRow(icon: "folder", name: "手动选择",
-                    sub: selectedPreset == nil
-                        ? (state.tDest == BDPAN_ZONE ? "我的应用数据 / bdpan" : state.tDest)
-                        : "选择文件夹…",
-                    selected: selectedPreset == nil) {
+            destRow(id: "manual", icon: "folder", name: "手动选择", sub: manualSub,
+                    selected: isManualSelected) {
                 openDestPicker()
             }
 
@@ -230,7 +308,12 @@ struct TransferView: View {
         .padding(.top, 12)
     }
 
-    private func destRow(icon: String, name: String, sub: String,
+    /// 存入位置一行：整行都是点按目标——.contentShape(Rectangle())
+    /// 让 Spacer 中间和未选中时的全清底也算点按区（v0.5.20 的行只有
+    /// .buttonStyle(.plain)，中间空白点按容易落空、又没有任何悬停反馈，
+    /// 看着像点不动）；悬停时行底微微提亮，点下去立刻有勾号和高亮。
+    /// 点按只走 selectDestination，不直接改别的、不另存选中状态。
+    private func destRow(id: String, icon: String, name: String, sub: String,
                          selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
@@ -257,9 +340,12 @@ struct TransferView: View {
             .padding(.horizontal, 15)
             .padding(.vertical, 9)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(selected ? state.pal.accentSoft : Color.clear))
+                .fill(selected ? state.pal.accentSoft
+                              : (hoveredDestRow == id ? state.pal.hoverBg : Color.clear)))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hoveredDestRow = $0 ? id : nil }
         .padding(.horizontal, 6)
         .padding(.top, 6)
     }
@@ -278,7 +364,11 @@ struct TransferView: View {
         state.loadDir(.picker)
     }
 
-    /// 常用位置管理面板：改名、改路径、换图标、删、加；改动即写 settings.json。
+    /// 常用位置管理面板：列表（编辑、删除）+ 一个编辑表单。编辑用本地
+    /// 草稿（draftName/draftPath/draftIcon），点“保存”才写回
+    /// tDestPresets 并存 settings.json——v0.5.20 是把 TextField 直接绑
+    /// 在 @Published 数组元素上，敲一个字就触发一次重绘、输入框反复丢
+    /// 焦点，没法正常改名改路径。
     private var destManagerPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
             Divider().padding(.horizontal, 15)
@@ -286,35 +376,39 @@ struct TransferView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(state.pal.text)
                 .padding(.horizontal, 15)
-            ForEach($state.tDestPresets) { $preset in
+            if state.tDestPresets.isEmpty {
+                Text("还没有常用位置，点下面“添加位置”新建一个。")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(state.pal.faint)
+                    .padding(.horizontal, 15)
+            }
+            ForEach(state.tDestPresets) { preset in
                 HStack(spacing: 10) {
-                    Menu {
-                        ForEach(destIconChoices, id: \.self) { icon in
-                            Button {
-                                $preset.icon.wrappedValue = icon
-                                state.saveSettings()
-                            } label: {
-                                Label(icon, systemImage: icon)
-                            }
-                        }
-                    } label: {
-                        Image(systemName: $preset.icon.wrappedValue)
-                            .font(.system(size: 15))
-                            .foregroundColor(state.pal.accent)
-                            .frame(width: 28, height: 28)
+                    Image(systemName: preset.icon)
+                        .font(.system(size: 15))
+                        .foregroundColor(state.pal.accent)
+                        .frame(width: 28, height: 28)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(preset.name)
+                            .font(.system(size: 13.5))
+                            .foregroundColor(state.pal.text)
+                        Text(preset.path)
+                            .font(.system(size: 12))
+                            .foregroundColor(state.pal.faint)
+                            .lineLimit(1)
                     }
-                    .menuStyle(.borderlessButton)
-                    .help("换个图标")
-                    TextField("名字", text: $preset.name)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 13.5))
-                        .frame(width: 90)
-                    TextField("文件夹路径，如 /我的资源/音乐", text: $preset.path)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 13.5))
+                    Spacer()
                     Button {
-                        state.tDestPresets.removeAll { $0.id == $preset.wrappedValue.id }
-                        state.saveSettings()
+                        openPresetEditor(preset)
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 13))
+                            .foregroundColor(state.pal.muted)
+                    }
+                    .buttonStyle(.plain)
+                    .help("编辑这个位置")
+                    Button {
+                        deletePreset(preset)
                     } label: {
                         Image(systemName: "trash")
                             .font(.system(size: 13))
@@ -325,18 +419,112 @@ struct TransferView: View {
                 }
                 .padding(.horizontal, 15)
             }
-            Button("添加位置") {
-                state.tDestPresets.append(
-                    DestPreset(name: "新位置", path: "/我的资源/", icon: "folder"))
-                state.saveSettings()
+            if editingPresetID != nil || isAddingPreset {
+                presetEditorForm
+            } else {
+                Button("添加位置") {
+                    isAddingPreset = true
+                    editingPresetID = nil
+                    draftName = ""
+                    draftPath = "/我的资源/"
+                    draftIcon = "folder"
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .padding(.horizontal, 15)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .padding(.horizontal, 15)
         }
         .padding(.bottom, 4)
-        .onChange(of: state.tDestPresets) { _ in state.saveSettings() }
         .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+
+    /// 新建 / 编辑常用位置的表单：图标、名字、路径都是草稿，保存才写回。
+    private var presetEditorForm: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Divider().padding(.horizontal, 15)
+            HStack(spacing: 10) {
+                Menu {
+                    ForEach(destIconChoices, id: \.self) { icon in
+                        Button {
+                            draftIcon = icon
+                        } label: {
+                            Label(icon, systemImage: icon)
+                        }
+                    }
+                } label: {
+                    Image(systemName: draftIcon)
+                        .font(.system(size: 15))
+                        .foregroundColor(state.pal.accent)
+                        .frame(width: 28, height: 28)
+                }
+                .menuStyle(.borderlessButton)
+                .help("换个图标")
+                TextField("名字，如 电影", text: $draftName)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13.5))
+                    .frame(width: 90)
+                TextField("文件夹路径，如 /我的资源/Movie", text: $draftPath)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13.5))
+            }
+            .padding(.horizontal, 15)
+            HStack(spacing: 10) {
+                Button("保存") { savePresetEditor() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(draftName.trimmingCharacters(in: .whitespaces).isEmpty
+                              || draftPath.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button("取消") { closePresetEditor() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            .padding(.horizontal, 15)
+        }
+    }
+
+    /// 打开编辑表单：把现有值抄进草稿，输入框只跟草稿走。
+    private func openPresetEditor(_ preset: DestPreset) {
+        editingPresetID = preset.id
+        isAddingPreset = false
+        draftName = preset.name
+        draftPath = preset.path
+        draftIcon = preset.icon
+    }
+
+    private func closePresetEditor() {
+        editingPresetID = nil
+        isAddingPreset = false
+    }
+
+    /// 保存表单：新加的写进列表并选中它（演示页就是这么做的）；改的
+    /// 那条如果正被选中，存入位置跟着走新路径；随后写 settings.json。
+    private func savePresetEditor() {
+        let name = draftName.trimmingCharacters(in: .whitespaces)
+        let path = draftPath.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, !path.isEmpty else { return }
+        if isAddingPreset {
+            let preset = DestPreset(name: name, path: path, icon: draftIcon)
+            state.tDestPresets.append(preset)
+            state.tDest = path
+        } else if let id = editingPresetID,
+                  let idx = state.tDestPresets.firstIndex(where: { $0.id == id }) {
+            let wasSelected = selectedPreset?.id == id
+            state.tDestPresets[idx].name = name
+            state.tDestPresets[idx].path = path
+            state.tDestPresets[idx].icon = draftIcon
+            if wasSelected { state.tDest = path }
+        }
+        state.saveSettings()
+        closePresetEditor()
+    }
+
+    /// 删一个常用位置：正被选中的被删了，存入位置回到根文件夹。
+    private func deletePreset(_ preset: DestPreset) {
+        let wasSelected = selectedPreset?.id == preset.id
+        state.tDestPresets.removeAll { $0.id == preset.id }
+        if wasSelected { state.tDest = "/" }
+        if editingPresetID == preset.id { closePresetEditor() }
+        state.saveSettings()
     }
 
     // ------------------------------------------------------------------

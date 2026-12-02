@@ -30,10 +30,9 @@ struct DestPreset: Codable, Identifiable, Equatable {
     var name: String
     var path: String
     var icon: String
-    static var defaults: [DestPreset] {
-        [DestPreset(name: "音乐", path: "/我的资源/音乐", icon: "music.note"),
-         DestPreset(name: "视频", path: "/我的资源/视频", icon: "film")]
-    }
+    // 注意：不要在这里放自带默认值。v0.5.20 的音乐/视频默认值是写死的，
+    // 用户要求存入位置一开始只有根文件夹，常用位置只由用户自己建；
+    // v0.5.21 起默认就是空数组（见 AppState.tDestPresets）。
 }
 
 enum Page: Equatable {

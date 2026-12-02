@@ -153,9 +153,10 @@ final class AppState: ObservableObject {
     @Published var tOutcome: TransferOutcome = .none
     /// 分享列表状态行（目录空 / 浏览失败）：中性灰小字，显示在文件树位置。
     @Published var tListMsg = ""
-    /// 存入位置常用预设（settings.json 的 destPresets，默认音乐/视频）。
-    @Published var tDestPresets: [DestPreset] = DestPreset.defaults
-    @Published var tDest = BDPAN_ZONE
+    /// 存入位置常用预设（settings.json 的 destPresets；v0.5.21 起不自带
+    /// 默认值，用户没建过就是空数组，只剩根文件夹 + 手动选择）。
+    @Published var tDestPresets: [DestPreset] = []
+    @Published var tDest = "/"
 
     // 回收站
     @Published var rItems: [FileEntry] = []
@@ -353,8 +354,12 @@ final class AppState: ObservableObject {
         if let c = jnum(jval(v, "downloadChunkSizeMB"))?.intValue, [1, 2, 4, 8].contains(c) {
             downloadChunkSizeMB = c
         }
-        // 转存常用存入位置（v0.5.20 新键；没有时用默认的音乐/视频；
-        // 有但为空数组时就是用户全删光了，只剩手动选择，不补默认）。
+        // 转存常用存入位置（v0.5.20 新键，v0.5.21 改成不自带默认值）：
+        // 没有这个键就是用户还没建过，只剩根文件夹 + 手动选择；
+        // 有但为空数组就是用户全删光了，同样不补默认。
+        // v0.5.21 一次性迁移：v0.5.20 自带的音乐/视频是写死的默认值，
+        // 不是用户建的——加载时把与之名字、路径、图标完全一致的去掉，
+        // 用户自己建的位置（名字或路径不同）不受影响。
         if let arr = jarr(jval(v, "destPresets")) {
             var loaded: [DestPreset] = []
             for it in arr {
@@ -366,7 +371,13 @@ final class AppState: ObservableObject {
                                          name: name, path: path,
                                          icon: icon.isEmpty ? "folder" : icon))
             }
-            tDestPresets = loaded
+            let shipped: [(String, String, String)] = [
+                ("音乐", "/我的资源/音乐", "music.note"),
+                ("视频", "/我的资源/视频", "film"),
+            ]
+            tDestPresets = loaded.filter { p in
+                !shipped.contains { $0 == (p.name, p.path, p.icon) }
+            }
         }
     }
 
@@ -1036,7 +1047,7 @@ final class AppState: ObservableObject {
     }
 
     /// 转存页整页清空（v0.5.20）：链接、提取码、列表、勾选、浏览目录、
-    /// 列表状态与结果行全清，存入位置回到初始（bdpan 区）。
+    /// 列表状态与结果行全清，存入位置回到初始（根文件夹 /）。
     /// 链接框里的 ×、结果行的 OK / Clear 共用这一个入口。
     func clearTransferPage() {
         tURL = ""
@@ -1046,7 +1057,7 @@ final class AppState: ObservableObject {
         tSourceDir = ""
         tListMsg = ""
         tOutcome = .none
-        tDest = BDPAN_ZONE
+        tDest = "/"
     }
 
     /// 选中条目（按当前列表顺序）：详情弹窗 / 检查栏用
