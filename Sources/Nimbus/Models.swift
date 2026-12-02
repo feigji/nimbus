@@ -31,7 +31,7 @@ struct DestPreset: Codable, Identifiable, Equatable {
     var path: String
     var icon: String
     // 注意：不要在这里放自带默认值。v0.5.20 的音乐/视频默认值是写死的，
-    // 用户要求存入位置一开始只有根文件夹，常用位置只由用户自己建；
+    // 用户要求存入位置一开始只有“手动选择”，常用位置只由用户自己建；
     // v0.5.21 起默认就是空数组（见 AppState.tDestPresets）。
 }
 

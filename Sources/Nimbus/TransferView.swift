@@ -8,12 +8,14 @@ import SwiftUI
 ///   链接框右端 × 一键清空整页（链接、提取码、列表、勾选、存入位置全回初始）。
 /// - 勾选框与行分开点：点框只勾选，点文件夹名进目录、点文件名勾选，
 ///   0.25 秒延迟的老 hack 拿掉；面包屑回上级；实时“已选 N 项，共 X GB”。
-/// - 存入位置第一行永远是根文件夹（/，默认选中），常用位置只由用户在
-///   管理面板里建——软件不自带音乐、视频（v0.5.20 自带的两个默认值拿掉，
-///   老设置里残留的也一并清掉）；最下面永远是手动选择。行整行可点
-///   （.contentShape + 悬停提亮），点按只改 tDest 一个值，勾号、高亮全由
-///   它派生；管理面板改成草稿表单，点保存才写回（v0.5.20 直接绑数组，
-///   敲字就丢焦点）。
+/// - 存入位置一开始只有“手动选择”这一行，不存任何文件夹、没有根文件夹
+///   那一行、也不自带任何常用位置（v0.5.20 自带的音乐、视频拿掉，老设置
+///   里残留的也一并清掉）；点“手动选择”就是打开文件夹选择，让用户自己
+///   选存到哪里。其他位置只由用户在右上角齿轮“管理存储位置”里建，加完
+///   才出现在列表里，手动选择永远在最下面。默认不选中任何文件夹。
+///   行整行可点（.contentShape + 悬停提亮），点按只改 tDest 一个值，
+///   勾号、高亮全由它派生；管理面板改成草稿表单，点保存才写回
+///   （v0.5.20 直接绑数组，敲字就丢焦点）。
 /// - 一个大转存按钮：选了文件就转存选中，没选就转存整包；结果只有一行字
 ///   （成功“已存入 N 个文件”+ OK，失败“转存失败”+ Clear，点按即整页清空），
 ///   没有任务卡、没有历史。失败一律中性灰，绝不用红字。
@@ -70,10 +72,10 @@ struct TransferView: View {
         !state.tItems.isEmpty || !state.tListMsg.isEmpty
     }
 
-    /// 根文件夹是否选中：tDest 是 "/" 且没有同路径的常用预设抢了选中态。
-    private var isRootSelected: Bool { state.tDest == "/" && selectedPreset == nil }
-    /// 手动选择是否选中：tDest 既不是 "/" 也不是任何常用预设的路径。
-    private var isManualSelected: Bool { selectedPreset == nil && state.tDest != "/" }
+    /// 手动选择是否选中：tDest 不为空、且不是任何常用预设的路径
+    /// （也就是用户用文件夹选择器现选的位置）。tDest 为空时默认不选中
+    /// 任何文件夹，手动选择行也不带勾号。
+    private var isManualSelected: Bool { !state.tDest.isEmpty && selectedPreset == nil }
 
     /// 手动选择行的副标题：选中时显示当前存入位置，未选中时显示“选择文件夹…”。
     private var manualSub: String {
@@ -245,8 +247,8 @@ struct TransferView: View {
     }
 
     // ------------------------------------------------------------------
-    // 存入位置：根文件夹（第一行，默认选中）+ 用户自建的常用预设 +
-    // 永远在最下面的手动选择 + 右上角齿轮管理
+    // 存入位置：一开始只有“手动选择”这一行 + 用户自建的常用预设
+    // （加完才出现）+ 永远在最下面的手动选择 + 右上角齿轮管理
     // ------------------------------------------------------------------
 
     private var destCard: some View {
@@ -272,12 +274,8 @@ struct TransferView: View {
             .padding(.horizontal, 15)
             .padding(.top, 12)
 
-            // 根文件夹永远是第一行，默认选中；常用位置只由用户自己建，
-            // 软件不自带任何预设；手动选择永远在最下面。
-            destRow(id: "/", icon: "folder", name: "根文件夹", sub: "/",
-                    selected: isRootSelected) {
-                selectDestination("/")
-            }
+            // 存入位置一开始只有“手动选择”这一行；常用位置是用户自己建的，
+            // 加完才出现在这里，手动选择永远在最下面。
             ForEach(state.tDestPresets) { preset in
                 destRow(id: preset.id, icon: preset.icon, name: preset.name, sub: preset.path,
                         selected: selectedPreset?.id == preset.id) {
@@ -351,14 +349,15 @@ struct TransferView: View {
     }
 
     /// 手动选择：打开文件夹选择弹窗（forMove=false 时确认后只改 tDest，
-    /// 见 Modals.swift PickerModalView.confirm）；无 token 时弹窗里只
+    /// 见 Modals.swift PickerModalView.confirm）；没选过位置时从根目录
+    /// 打开选（PickerState 默认 cur 就是 "/"），无 token 时弹窗里只
     /// 能看到 bdpan 区，上面那行灰字已经说明了。
     private func openDestPicker() {
         state.picker.forMove = false
         state.picker.forCopy = false
         state.picker.navDirection = 1
-        // 从当前存入位置打开选择器（不要每次重置到 "/"）。
-        state.picker.cur = state.tDest
+        // 没选过位置时 tDest 为空，从根目录打开选择器；选过就从上次的位置打开。
+        state.picker.cur = state.tDest.isEmpty ? "/" : state.tDest
         state.picker.loaded = false
         state.picker.open = true
         state.loadDir(.picker)
@@ -518,11 +517,11 @@ struct TransferView: View {
         closePresetEditor()
     }
 
-    /// 删一个常用位置：正被选中的被删了，存入位置回到根文件夹。
+    /// 删一个常用位置：正被选中的被删了，存入位置回到不选任何文件夹。
     private func deletePreset(_ preset: DestPreset) {
         let wasSelected = selectedPreset?.id == preset.id
         state.tDestPresets.removeAll { $0.id == preset.id }
-        if wasSelected { state.tDest = "/" }
+        if wasSelected { state.tDest = "" }
         if editingPresetID == preset.id { closePresetEditor() }
         state.saveSettings()
     }

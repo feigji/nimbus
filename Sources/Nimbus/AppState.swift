@@ -154,9 +154,12 @@ final class AppState: ObservableObject {
     /// 分享列表状态行（目录空 / 浏览失败）：中性灰小字，显示在文件树位置。
     @Published var tListMsg = ""
     /// 存入位置常用预设（settings.json 的 destPresets；v0.5.21 起不自带
-    /// 默认值，用户没建过就是空数组，只剩根文件夹 + 手动选择）。
+    /// 默认值，用户没建过就是空数组，存入位置一开始只有“手动选择”）。
     @Published var tDestPresets: [DestPreset] = []
-    @Published var tDest = "/"
+    /// 当前存入位置：空 = 默认不选中任何文件夹（v0.5.21）；用户点了常用
+    /// 预设或用手动选择挑了文件夹后才有值。空着转存时文件先落 bdpan 区，
+    /// 见 Engine.doTransfer（dest 为空与 bdpan 区同等处理）。
+    @Published var tDest = ""
 
     // 回收站
     @Published var rItems: [FileEntry] = []
@@ -355,7 +358,7 @@ final class AppState: ObservableObject {
             downloadChunkSizeMB = c
         }
         // 转存常用存入位置（v0.5.20 新键，v0.5.21 改成不自带默认值）：
-        // 没有这个键就是用户还没建过，只剩根文件夹 + 手动选择；
+        // 没有这个键就是用户还没建过，存入位置一开始只有“手动选择”；
         // 有但为空数组就是用户全删光了，同样不补默认。
         // v0.5.21 一次性迁移：v0.5.20 自带的音乐/视频是写死的默认值，
         // 不是用户建的——加载时把与之名字、路径、图标完全一致的去掉，
@@ -1047,7 +1050,7 @@ final class AppState: ObservableObject {
     }
 
     /// 转存页整页清空（v0.5.20）：链接、提取码、列表、勾选、浏览目录、
-    /// 列表状态与结果行全清，存入位置回到初始（根文件夹 /）。
+    /// 列表状态与结果行全清，存入位置回到初始（不选中任何文件夹）。
     /// 链接框里的 ×、结果行的 OK / Clear 共用这一个入口。
     func clearTransferPage() {
         tURL = ""
@@ -1057,7 +1060,7 @@ final class AppState: ObservableObject {
         tSourceDir = ""
         tListMsg = ""
         tOutcome = .none
-        tDest = "/"
+        tDest = ""
     }
 
     /// 选中条目（按当前列表顺序）：详情弹窗 / 检查栏用
