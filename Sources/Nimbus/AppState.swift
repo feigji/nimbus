@@ -164,9 +164,6 @@ final class AppState: ObservableObject {
     /// v0.5.12 替代旧“毛玻璃程度”（glassLevel 0.3...1.0）：背景不透明度约等于 1 减透明度，
     /// 0% 时关掉透桌面的毛玻璃层、背景真正实底；60% 时背景只剩约 40% 不透明，超出老滑杆范围。
     @Published var windowTransparency: Double = 0
-    /// 弹窗透明度 0...0.6（默认 0 = 各主题现在的玻璃原样），存 settings.json 的 popupTransparency。
-    /// v0.5.12：ModalCard 用 .regular / .clear 两层玻璃交叉淡变来实现（.glassEffect 没有不透明度参数）。
-    @Published var popupTransparency: Double = 0
     /// 记住窗口位置（UserDefaults "rememberWindowPosition"，默认开）
     @Published var rememberWindowPosition: Bool = true
 
@@ -306,7 +303,6 @@ final class AppState: ObservableObject {
         theme = .dark
         defaultPeriod = 7
         windowTransparency = 0
-        popupTransparency = 0
         guard let raw = try? String(contentsOf: settingsPath(), encoding: .utf8),
               let data = raw.data(using: .utf8),
               let v = try? JSONSerialization.jsonObject(with: data) else { return }
@@ -326,10 +322,6 @@ final class AppState: ObservableObject {
             windowTransparency = t
         } else if let g = jnum(jval(v, "glass"))?.doubleValue, g >= 0.3, g <= 1.0 {
             windowTransparency = min(max(1 - 0.9 * (0.55 + 0.45 * g), 0), 0.6)
-        }
-        // 弹窗透明度（新键；老 settings.json 没有时保持默认值 0 = 现在的样子）。
-        if let t = jnum(jval(v, "popupTransparency"))?.doubleValue, t >= 0, t <= 0.6 {
-            popupTransparency = t
         }
         // 上传设置（新键；老 settings.json 没有时保持默认值 4/4）。
         if let p = jnum(jval(v, "uploadParallelism"))?.intValue {
@@ -360,7 +352,6 @@ final class AppState: ObservableObject {
         }
         let v: [String: Any] = ["theme": t, "period": NSNumber(value: defaultPeriod),
                                 "windowTransparency": NSNumber(value: windowTransparency),
-                                "popupTransparency": NSNumber(value: popupTransparency),
                                 "uploadParallelism": NSNumber(value: uploadParallelism),
                                 "uploadChunkSizeMB": NSNumber(value: uploadChunkSizeMB),
                                 "downloadParallelism": NSNumber(value: downloadParallelism),

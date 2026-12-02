@@ -174,12 +174,6 @@ struct SettingsView: View {
                     .disabled(state.theme == .transparent)
                     .opacity(state.theme == .transparent ? 0.4 : 1)
                     Divider().opacity(0.4)
-                    settingRow(title: "弹窗透明度", desc: "玻璃在 .regular 与 .clear 之间调节 · 当前 \(Int(state.popupTransparency * 100))%") {
-                        Slider(value: $state.popupTransparency, in: 0...0.6)
-                            .frame(width: 150)
-                            .onChange(of: state.popupTransparency) { _ in state.saveSettings() }
-                    }
-                    Divider().opacity(0.4)
                     settingRow(title: "默认下载目录", desc: downloadDirPath) {
                         GhostButton(title: "更改", glass: true) {
                             pickDownloadDir()

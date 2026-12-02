@@ -111,33 +111,17 @@ private struct ModalCard<Content: View>: View {
         .padding(22)
         .frame(width: width)
         if #available(macOS 26, *) {
-            // v0.5.16 根因修复：v0.5.12 起，两层玻璃是 ZStack 里两个没有
-            // frame 的独立 RoundedRectangle——它们是可伸展的，ZStack 被提
-            // 议整窗尺寸，于是两层玻璃胀满整窗：弹窗一开整窗都被上了一层
-            // 玻璃（雾），还看不见卡片边，弹窗外的点按也被它们拦住，点空
-            // 白处关不掉。v0.5.11 以前是把 .glassEffect 直接画在 inner
-            // （卡片内容）上，玻璃只在卡片里。现在改回卡片尺寸：把两层玻璃
-            // 当作 inner 的 .background——背景一定按它所附的视图尺寸画，
-            // 玻璃只能盖住卡片、胀不到整窗。交叉淡变不变（浅色、深色：0%
-            // 是纯 .regular、60% 是纯 .clear；透明主题本来就是 .clear，
-            // 滑杆往右是往 .regular 加磨砂）、圆角 22、弹窗滑杆、阴影都不变；
-            // 阴影仍画在整张卡片（含玻璃底）外面。
+            // v0.5.16：弹窗透明度整个拿掉——苹果的玻璃没有不透明度参数，
+            // v0.5.12 的两层玻璃交叉淡变本是绕路，结果两层没尺寸的玻璃胀满
+            // 整窗、弹窗一开整窗上雾，点空白处也关不掉。现在回到 5.9/5.11
+            // 的做法：一层原生玻璃直接画在 inner（卡片内容）上，透明主题
+            // 用 .clear、浅色/深色用 .regular，玻璃只在卡片里、只有主窗口
+            // 加弹窗两个窗口；圆角 22、阴影不变。
             // .glassEffect 是 macOS 26 才有的 API，部署目标 macOS 13，
             // 必须用 #available 守门；低于 macOS 26 回退到 v0.5.8 手调玻璃。
-            let p = state.popupTransparency / 0.6
-            let regularOpacity = state.theme == .transparent ? p : (1 - p)
-            let clearOpacity = state.theme == .transparent ? (1 - p) : p
             inner
-                .background(
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                            .opacity(regularOpacity)
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                            .opacity(clearOpacity)
-                    }
-                )
+                .glassEffect(state.theme == .transparent ? Glass.clear : Glass.regular,
+                             in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .shadow(color: .black.opacity(0.10), radius: 12, y: 6)
         } else {
             // macOS 26 以下的回退（v0.5.8 手调玻璃）——白底 12% 平铺 +
@@ -148,7 +132,7 @@ private struct ModalCard<Content: View>: View {
                 .background(
                     ZStack {
                         RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .fill(Color.white.opacity(0.12 * (1 - state.popupTransparency / 0.6)))
+                            .fill(Color.white.opacity(0.12))
                         LinearGradient(colors: [Color.white.opacity(0.35), Color.white.opacity(0.0)],
                                        startPoint: .top, endPoint: .center)
                     }
