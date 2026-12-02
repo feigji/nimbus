@@ -41,8 +41,10 @@ import SwiftUI
 ///   里的大按钮（没选显示“转存整包”，选了显示“转存选中（N）”，逻辑
 ///   不变）；清页面只用链接框右边的 ×。④ 版式放宽松（用户 23:32）：
 ///   存入位置卡片与行按演示页的上下结构重排——行够高够宽，名字在上、
-///   路径在下、图标在左放大，行距、卡片内边距都加大；管理面板的输入项也不
-///   再挤在一行；整页各块间距、输入框、文件行、按钮都同步放大。
+///   路径在下、图标在左放大，行距、卡片内边距都加大；新建 / 编辑常用位置
+///   按演示页弹一个大框（Modals.PresetEditorModalView：第一行名字、第二行
+///   选路径、第三行图标一排点选，底部取消 / 保存），不要内联小表单；
+///   整页各块间距、输入框、文件行、按钮都同步放大。
 /// - 文件图标与文件页同一套 FileGlyph（苹果原生 Finder 图标），按钮全部用
 ///   苹果原生样式（.borderedProminent / .bordered / .plain），不用
 ///   Theme.swift 的手绘按钮壳；展开、结果行都有淡入淡出，不生硬。
@@ -71,18 +73,6 @@ struct TransferView: View {
     /// 悬停在哪个文件行的勾选框上（fsId）：勾选框要有看得见的悬停反馈，
     /// 点下去才知道点到了（v0.5.21 存入位置行同款修法）。
     @State private var hoveredCheckbox: String? = nil
-    /// 正在编辑的常用位置 id（nil = 没在编辑）；新加时 isAddingPreset = true。
-    @State private var editingPresetID: String? = nil
-    @State private var isAddingPreset = false
-    /// 编辑草稿：只在点“保存”时写回，边打字边改 @Published 数组会让
-    /// TextField 反复丢焦点（v0.5.20 管理面板的毛病）。
-    @State private var draftName = ""
-    @State private var draftPath = ""
-    @State private var draftIcon = "folder"
-
-    /// 常用位置可选的图标（SF Symbol，由用户在管理面板里挑）。
-    private let destIconChoices = ["music.note", "film", "tv", "folder",
-                                   "photo", "book", "gamecontroller", "arrow.down.circle"]
 
     private var busy: Bool { state.busy != nil }
     private var urlText: String { state.tURL.trimmingCharacters(in: .whitespaces) }
@@ -328,7 +318,6 @@ struct TransferView: View {
                 Button {
                     withAnimation(.easeInOut(duration: 0.25)) {
                         showDestManager.toggle()
-                        if !showDestManager { closePresetEditor() }
                     }
                 } label: {
                     Image(systemName: "gearshape")
@@ -420,8 +409,10 @@ struct TransferView: View {
     /// 手动选择：打开文件夹选择弹窗（forMove=false 时确认后只改 tDest，
     /// 见 Modals.swift PickerModalView.confirm）；没选过位置时从根目录
     /// 打开选（PickerState 默认 cur 就是 "/"），无 token 时弹窗里只
-    /// 能看到 bdpan 区，上面那行灰字已经说明了。
+    /// 能看到 bdpan 区，上面那行灰字已经说明了。forPreset 一定要清掉，
+    /// 否则上次给常用位置选路径的模式会残留、确认后写错地方。
     private func openDestPicker() {
+        state.picker.forPreset = false
         state.picker.forMove = false
         state.picker.forCopy = false
         state.picker.navDirection = 1
@@ -432,11 +423,11 @@ struct TransferView: View {
         state.loadDir(.picker)
     }
 
-    /// 常用位置管理面板：列表（编辑、删除）+ 一个编辑表单。编辑用本地
-    /// 草稿（draftName/draftPath/draftIcon），点“保存”才写回
-    /// tDestPresets 并存 settings.json——v0.5.20 是把 TextField 直接绑
-    /// 在 @Published 数组元素上，敲一个字就触发一次重绘、输入框反复丢
-    /// 焦点，没法正常改名改路径。
+    /// 常用位置管理面板（v0.5.22）：列表（编辑、删除）+ “新建常用位置”
+    /// 按钮。新建 / 编辑都走弹窗大框（Modals.PresetEditorModalView，
+    /// 草稿在 AppState.presetEditor，点保存才写回 tDestPresets 并存
+    /// settings.json）；不要内联小表单，之前那版边打字边改设置、输入框
+    /// 反复丢焦点，没法正常改名改路径。
     private var destManagerPanel: some View {
         VStack(alignment: .leading, spacing: 14) {
             Divider().padding(.horizontal, 20)
@@ -445,7 +436,7 @@ struct TransferView: View {
                 .foregroundColor(state.pal.text)
                 .padding(.horizontal, 20)
             if state.tDestPresets.isEmpty {
-                Text("还没有常用位置，点下面“添加位置”新建一个。")
+                Text("还没有常用位置，点下面“新建常用位置”新建一个。")
                     .font(.system(size: 13))
                     .foregroundColor(state.pal.faint)
                     .padding(.horizontal, 20)
@@ -488,113 +479,39 @@ struct TransferView: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 6)
             }
-            if editingPresetID != nil || isAddingPreset {
-                presetEditorForm
-            } else {
-                Button("添加位置") {
-                    isAddingPreset = true
-                    editingPresetID = nil
-                    draftName = ""
-                    draftPath = "/我的资源/"
-                    draftIcon = "folder"
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .padding(.horizontal, 20)
+            // 新建 / 编辑走弹窗大框（v0.5.22，见 Modals.PresetEditorModalView）：
+            // 点“新建常用位置”弹一个大框，第一行名字、第二行选路径、第三行
+            // 选图标，底部取消 / 保存；不要之前那种把图标、名字、路径挤在
+            // 一行的内联小表单。编辑已有位置也用同一个框。
+            Button("新建常用位置") {
+                state.presetEditor = PresetEditorState(
+                    open: true, isAdding: true, editingID: nil,
+                    name: "", path: "/我的资源/", icon: "folder")
             }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .padding(.horizontal, 20)
         }
         .padding(.bottom, 8)
         .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
-    /// 新建 / 编辑常用位置的表单（v0.5.22）：输入项分行放，不再挤在一行——
-    /// 第一行图标 + 名字，第二行路径通栏，第三行保存 / 取消。
-    /// 图标、名字、路径都是草稿，保存才写回。
-    private var presetEditorForm: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Divider().padding(.horizontal, 20)
-            HStack(spacing: 12) {
-                Menu {
-                    ForEach(destIconChoices, id: \.self) { icon in
-                        Button {
-                            draftIcon = icon
-                        } label: {
-                            Label(icon, systemImage: icon)
-                        }
-                    }
-                } label: {
-                    Image(systemName: draftIcon)
-                        .font(.system(size: 17))
-                        .foregroundColor(state.pal.accent)
-                        .frame(width: 32, height: 32)
-                }
-                .menuStyle(.borderlessButton)
-                .help("换个图标")
-                TextField("名字，如 电影", text: $draftName)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 14))
-            }
-            .padding(.horizontal, 20)
-            TextField("文件夹路径，如 /我的资源/Movie", text: $draftPath)
-                .textFieldStyle(.plain)
-                .font(.system(size: 14))
-                .padding(.horizontal, 20)
-            HStack(spacing: 12) {
-                Button("保存") { savePresetEditor() }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(draftName.trimmingCharacters(in: .whitespaces).isEmpty
-                              || draftPath.trimmingCharacters(in: .whitespaces).isEmpty)
-                Button("取消") { closePresetEditor() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-            }
-            .padding(.horizontal, 20)
-        }
-    }
-
-    /// 打开编辑表单：把现有值抄进草稿，输入框只跟草稿走。
+    /// 打开编辑弹窗（v0.5.22）：把现有值抄进 AppState 的编辑框草稿，
+    /// 弹大框编辑；保存逻辑在 Modals.PresetEditorModalView.savePreset，
+    /// 点保存才写回。内联小表单已经删掉，不要再加回来。
     private func openPresetEditor(_ preset: DestPreset) {
-        editingPresetID = preset.id
-        isAddingPreset = false
-        draftName = preset.name
-        draftPath = preset.path
-        draftIcon = preset.icon
-    }
-
-    private func closePresetEditor() {
-        editingPresetID = nil
-        isAddingPreset = false
-    }
-
-    /// 保存表单：新加的写进列表并选中它（演示页就是这么做的）；改的
-    /// 那条如果正被选中，存入位置跟着走新路径；随后写 settings.json。
-    private func savePresetEditor() {
-        let name = draftName.trimmingCharacters(in: .whitespaces)
-        let path = draftPath.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty, !path.isEmpty else { return }
-        if isAddingPreset {
-            let preset = DestPreset(name: name, path: path, icon: draftIcon)
-            state.tDestPresets.append(preset)
-            state.tDest = path
-        } else if let id = editingPresetID,
-                  let idx = state.tDestPresets.firstIndex(where: { $0.id == id }) {
-            let wasSelected = selectedPreset?.id == id
-            state.tDestPresets[idx].name = name
-            state.tDestPresets[idx].path = path
-            state.tDestPresets[idx].icon = draftIcon
-            if wasSelected { state.tDest = path }
-        }
-        state.saveSettings()
-        closePresetEditor()
+        state.presetEditor = PresetEditorState(
+            open: true, isAdding: false, editingID: preset.id,
+            name: preset.name, path: preset.path, icon: preset.icon)
     }
 
     /// 删一个常用位置：正被选中的被删了，存入位置回到不选任何文件夹。
+    /// 如果编辑框正开着这一条，一并关掉（草稿里那条已经没了）。
     private func deletePreset(_ preset: DestPreset) {
         let wasSelected = selectedPreset?.id == preset.id
         state.tDestPresets.removeAll { $0.id == preset.id }
         if wasSelected { state.tDest = "" }
-        if editingPresetID == preset.id { closePresetEditor() }
+        if state.presetEditor.editingID == preset.id { state.presetEditor.open = false }
         state.saveSettings()
     }
 

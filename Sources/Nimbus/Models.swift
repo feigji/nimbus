@@ -69,12 +69,28 @@ struct PickerState {
     var open = false
     var forMove = true // true=移动文件，false=转存目的地；forCopy 时为复制
     var forCopy = false
+    /// true=在给常用位置选路径（v0.5.22）：确认后只写 presetEditor.path，
+    /// 不改 tDest；弹窗标题与确认按钮也跟着换。
+    var forPreset = false
     var cur = "/"
     var dirs: [FileEntry] = []
     var loaded = false
     var msg = ""
     /// 选位置弹窗切目录方向：+1 进下一层（从右滑入），-1 回上一级（从左滑入）
     var navDirection = 1
+}
+
+/// 新建 / 编辑常用位置弹窗（v0.5.22）：演示页的做法——管理面板里点
+/// “新建常用位置”弹一个大框，第一行名字、第二行选路径、第三行选图标，
+/// 底部取消 / 保存；编辑已有位置也用同一个框。草稿存在 AppState
+/// （@Published），点保存才写回 tDestPresets 并存 settings.json。
+struct PresetEditorState {
+    var open = false
+    var isAdding = false // true=新建，false=编辑已有
+    var editingID: String? = nil
+    var name = ""
+    var path = ""
+    var icon = "folder"
 }
 
 struct ContentModalState {

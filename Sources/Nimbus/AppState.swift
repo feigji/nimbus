@@ -139,7 +139,7 @@ final class AppState: ObservableObject {
     var anyModalOpen: Bool {
         shareModal.open || picker.open || contentModal.open
             || newFolderOpen || detailModal.open || noticeOpen
-            || renameBuf != nil || deleteArmed
+            || renameBuf != nil || deleteArmed || presetEditor.open
     }
     // 转存页
     @Published var tURL = ""
@@ -160,6 +160,9 @@ final class AppState: ObservableObject {
     /// 预设或用手动选择挑了文件夹后才有值。空着转存时文件先落 bdpan 区，
     /// 见 Engine.doTransfer（dest 为空与 bdpan 区同等处理）。
     @Published var tDest = ""
+    /// 新建 / 编辑常用位置弹窗的草稿（v0.5.22，见 Models.PresetEditorState）：
+    /// 点“新建常用位置”弹大框，草稿只在点保存时写回 tDestPresets。
+    @Published var presetEditor = PresetEditorState()
 
     // 回收站
     @Published var rItems: [FileEntry] = []
