@@ -104,6 +104,9 @@ struct AboutView: View {
                         .font(.system(size: 15, weight: .bold))
                         .foregroundColor(state.pal.text)
                         .padding(.bottom, 12)
+                    changelogSection(version: "v0.5.18", date: "2026-12-02", items: [
+                        "下载速度回来了：下载改回一个分片一个请求（整块 Range 一次拉完），但不再等整块到手才写盘——用系统流式取数边到边写，256KB 一攒即写盘、即报进度，进度还是顺滑的、速度回到最开始的水平。之前 0.5.2 为了让进度顺滑，把一个分片切成 1MB 子块串行拉，请求数变 4 倍、每路同时只传 1MB，速度掉到了 10MB/s 左右。60 秒没数据就换链重试、整块收满才算成功、断点续传这些都不变；上传、播放、界面都不动。",
+                    ])
                     changelogSection(version: "v0.5.17", date: "2026-12-02", items: [
                         "黑色、白色主题的操作条都回到 v0.5.4 的配方：深色是 .hudWindow 毛玻璃（NSVisualEffectView）+ 白渐变（0.13/0.045/0.07）+ 1px 亮边（白 0.42/0.22/0.10）+ 阴影黑 0.38/21/9；浅色是 v0.5.0 的 G 方案——全透明玻璃，不用 .hudWindow（它自带深色底，会把条子染暗），只靠 ultraThinMaterial 的模糊 + 一丝白亮面，1px 亮边（白 0.65/0.35/0.20）+ 阴影黑 0.20/24/10；两个主题都是胶囊圆角 999，不再走原生 .glassEffect（.regular 在纯色底上看着发闷）。透明主题的操作条不动（仍是原生玻璃 .clear、圆角 20），弹窗、窗口透明度滑杆、纯色背景、点空白处关弹窗也都不动。",
                     ])

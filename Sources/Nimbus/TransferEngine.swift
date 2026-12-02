@@ -21,10 +21,11 @@ import Combine
 //   并发再多速度反而下降（管子已被占满，多路只剩开销和互相挤占），
 //   所以默认改保守值 4，用户可在设置里改（2/4/8/12/16，最高 16）。
 // - 失败：每块最多 3 次尝试，第 2/3 次先重新调 filemetas 换链再试。
-// - v0.5.2 流式取数：块内再切 1MB 子块逐个拉，每子块到手即写盘、即报
-//   进度（baidunetgo/BaiduPCS-Go 同款 64KB 级推进的做法；旧版一整块
-//   data(for:) 等整块到手才写进度，8MB 一块就是“走一段、卡一下”）。
-//   子块请求无响应超时 60 秒，超时换链重试，不让慢块钉死 worker。
+// - v0.5.18 流式取数：整块一个请求（回到 v0.5.1 的做法），用 URLSession.bytes
+//   边到边写：256KB 一攒即写盘、即报进度（0.25 秒节流），进度顺滑、速度
+//   也回到整块单请求的水平。v0.5.2 的 1MB 子块串行多请求虽然顺滑，但
+//   请求数变 4 倍、每工人手里同时只传 1MB，吞吐掉了下来（实测只剩 ~10MB/s）。
+//   60 秒无数据看门狗 + 请求空闲超时 60 秒双保险，停滞即换链重试。
 // - 断点：~/Library/Application Support/Nimbus/Transfers/DownloadStates/
 //   下的 <SHA256(目标绝对路径)前16位>.json，存已完成块索引、totalBytes、
 //   原始 dlink（不含 token，绝不存 access_token）。不在用户文件旁边写侧文件。
@@ -390,6 +391,23 @@ actor SpeedTracker {
     }
 }
 
+/// 线程安全的心跳时间戳（流式下载看门狗用）：记录最近一次收到数据的时刻。
+/// 流任务每收到 64KB 或每写盘一次打点一次，看门狗每 5 秒查一次；锁保护，
+/// 跨任务组子任务共享。v0.5.18 新增。
+private final class IdleHeartbeat: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _last = Date()
+
+    var last: Date {
+        lock.lock(); defer { lock.unlock() }
+        return _last
+    }
+
+    func mark() {
+        lock.lock(); _last = Date(); lock.unlock()
+    }
+}
+
 // MARK: - 下载执行器（与 @MainActor 的 TransferEngine 解耦，可独立测试）
 
 /// 在后台 Task 里跑的实际下载逻辑；只通过事件盒向引擎汇报进度与结果，
@@ -506,94 +524,141 @@ struct DownloadRunner: @unchecked Sendable {
         }
     }
 
+    /// v0.5.18：整块一个请求 + 流式写盘——回到 v0.5.1 的“一个分片一个
+    /// 请求”（整块 Range 一次拉完），但不等整块到手：用 URLSession.bytes
+    /// 边到边写，256KB 一攒即写盘、即报进度（0.25 秒节流），进度顺滑
+    /// 如 v0.5.2、速度回到 v0.5.1。v0.5.2 的 1MB 子块串行多请求虽然
+    /// 顺滑，但请求数变 4 倍、每工人手里同时只传 1MB，吞吐掉了下来。
+    /// 60 秒无数据看门狗（心跳任务）+ 请求空闲超时 60 秒双保险，停滞
+    /// 即换链重试；整块收满才算成功，否则重试。
     private func downloadWorker(queue: DownloadChunkQueue, writer: ChunkWriter,
                                 tracker: SpeedTracker, ranges: [Range<UInt64>],
                                 snapshot: DownloadTask, events: DownloadEventBox) async throws {
-        var lastYield = Date.distantPast
-        var pendingBytes: UInt64 = 0
         while let idx = await queue.next() {
             try Task.checkCancellation()
             let range = ranges[idx]
-            // 块内再切 1MB 子块：每子块到手即写盘、即报进度，进度按 1MB
-            // 级别推进，不再等整块（8MB）到手才跳一下。子块 60 秒无响应
-            // 即超时换链重试（request 超时是无数据空闲超时）。
-            let subSize: UInt64 = 1 * 1024 * 1024
-            var subStart = range.lowerBound
-            var chunkWritten: UInt64 = 0
-            while subStart < range.upperBound {
-                try Task.checkCancellation()
-                let subEnd = min(subStart + subSize, range.upperBound)
-                let subRange = subStart..<subEnd
-                let subExpected = Int(subEnd - subStart)
-                var subData: Data? = nil
-                var lastError: Error? = nil
-                for attempt in 0..<Self.maxChunkRetries {
+            let expected = UInt64(range.upperBound - range.lowerBound)
+            var lastError: Error? = nil
+            var succeeded = false
+            for attempt in 0..<Self.maxChunkRetries {
+                if Task.isCancelled { throw CancellationError() }
+                if attempt > 0 {
+                    // 先换链（重新调 filemetas）再试。
+                    await queue.noteRetry()
+                    if let fresh = try? await linkFetcher(snapshot.fsId) {
+                        await queue.setDlink(fresh)
+                    }
+                }
+                do {
+                    let raw = await queue.currentDlink()
+                    guard let url = URL(string: authenticatedURL(rawDlink: raw)) else {
+                        throw Fail("下载链接无效")
+                    }
+                    var req = URLRequest(url: url)
+                    req.setValue("bytes=\(range.lowerBound)-\(range.upperBound - 1)",
+                                 forHTTPHeaderField: "Range")
+                    // 空闲超时 60 秒：无数据到达即失败（看门狗之外的第二道防线）。
+                    req.timeoutInterval = 60
+                    let (bytes, resp) = try await session.bytes(for: req)
+                    guard let http = resp as? HTTPURLResponse else {
+                        throw Fail("下载无响应")
+                    }
+                    // 206 是正常分块响应；200 仅在整文件只有一块时接受（服务端
+                    // 忽略 Range 返回全文，此时流就是整个文件，与本块等长）。
+                    guard http.statusCode == 206
+                        || (http.statusCode == 200 && ranges.count == 1)
+                    else {
+                        throw Fail("分块 \(idx) 请求失败（HTTP \(http.statusCode)）")
+                    }
+                    // -- 一个请求内流式取数：字节边到边写，256KB 一攒 --
+                    let heartbeat = IdleHeartbeat()
+                    let written = try await withThrowingTaskGroup(of: UInt64.self) { group in
+                        group.addTask {
+                            var buffer = [UInt8]()
+                            buffer.reserveCapacity(256 * 1024)
+                            var offset = range.lowerBound
+                            var chunkWritten: UInt64 = 0
+                            var pendingBytes: UInt64 = 0
+                            var lastYield = Date.distantPast
+                            var sinceHeartbeat: UInt64 = 0
+                            for try await byte in bytes {
+                                try Task.checkCancellation()
+                                buffer.append(byte)
+                                sinceHeartbeat += 1
+                                if sinceHeartbeat >= 64 * 1024 {
+                                    heartbeat.mark()
+                                    sinceHeartbeat = 0
+                                }
+                                if buffer.count >= 256 * 1024 {
+                                    let data = Data(buffer)
+                                    try await writer.write(data, at: offset)
+                                    offset += UInt64(data.count)
+                                    chunkWritten += UInt64(data.count)
+                                    pendingBytes += UInt64(data.count)
+                                    buffer.removeAll(keepingCapacity: true)
+                                    heartbeat.mark()
+                                    // 节流报进度：每 0.25 秒报一次（含本块已写字节），不然
+                                    // 256KB 一报、30MB/s 就是每秒 120 次主线程事件，界面抖。
+                                    let now = Date()
+                                    if now.timeIntervalSince(lastYield) >= 0.25 {
+                                        lastYield = now
+                                        let base = await queue.completedBytes()
+                                        let doneList = await queue.completedIndices()
+                                        let (speed, eta) = await tracker.note(
+                                            bytes: pendingBytes, doneBytes: base + chunkWritten,
+                                            totalBytes: snapshot.totalBytes)
+                                        pendingBytes = 0
+                                        let rc = await queue.retryCount()
+                                        events.yield(.progress(doneBytes: base + chunkWritten, speedBytesPerSec: speed,
+                                                               etaSeconds: eta, retryCount: rc, completedChunks: doneList))
+                                    }
+                                }
+                            }
+                            // 尾巴：不足 256KB 的剩余字节也写盘。
+                            if !buffer.isEmpty {
+                                let data = Data(buffer)
+                                try await writer.write(data, at: offset)
+                                chunkWritten += UInt64(data.count)
+                                pendingBytes += UInt64(data.count)
+                            }
+                            return chunkWritten
+                        }
+                        group.addTask { () -> UInt64 in
+                            // 看门狗：60 秒无数据（无 64KB 心跳、无写盘）即判停滞，
+                            // 抛错后外层换链重试；流完成时随组退出。
+                            while true {
+                                try await Task.sleep(for: .seconds(5))
+                                try Task.checkCancellation()
+                                if Date().timeIntervalSince(heartbeat.last) > 60 {
+                                    throw Fail("分块 \(idx) 60 秒无数据，换链重试")
+                                }
+                            }
+                        }
+                        let first = try await group.next()
+                        group.cancelAll()
+                        return first ?? 0
+                    }
+                    // 长度校验：整块必须收满，否则当失败换链重试。
+                    guard written == expected else {
+                        throw Fail("分块 \(idx) 长度不符（收到 \(written) 字节，期望 \(expected) 字节）")
+                    }
+                    succeeded = true
+                    break
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
                     if Task.isCancelled { throw CancellationError() }
-                    if attempt > 0 {
-                        await queue.noteRetry()
-                        if let fresh = try? await linkFetcher(snapshot.fsId) {
-                            await queue.setDlink(fresh)
-                        }
-                    }
-                    do {
-                        let raw = await queue.currentDlink()
-                        guard let url = URL(string: authenticatedURL(rawDlink: raw)) else {
-                            throw Fail("下载链接无效")
-                        }
-                        var req = URLRequest(url: url)
-                        req.setValue("bytes=\(subRange.lowerBound)-\(subRange.upperBound - 1)",
-                                     forHTTPHeaderField: "Range")
-                        req.timeoutInterval = 60
-                        let (chunk, resp) = try await session.data(for: req)
-                        guard let http = resp as? HTTPURLResponse else {
-                            throw Fail("下载无响应")
-                        }
-                        guard http.statusCode == 206
-                            || (http.statusCode == 200 && ranges.count == 1 && chunk.count == subExpected)
-                        else {
-                            throw Fail("分块 \(idx) 请求失败（HTTP \(http.statusCode)）")
-                        }
-                        guard chunk.count == subExpected else {
-                            throw Fail("分块 \(idx) 长度不符（收到 \(chunk.count) 字节，期望 \(subExpected) 字节）")
-                        }
-                        subData = chunk
-                        break
-                    } catch is CancellationError {
-                        throw CancellationError()
-                    } catch {
-                        if Task.isCancelled { throw CancellationError() }
-                        lastError = error
-                        continue
-                    }
+                    lastError = error
+                    continue
                 }
-                guard let data = subData else {
-                    throw lastError ?? Fail("分块 \(idx) 下载失败")
-                }
-                try Task.checkCancellation()
-                try await writer.write(data, at: subRange.lowerBound)
-                chunkWritten += UInt64(data.count)
-                pendingBytes += UInt64(data.count)
-                // 节流报进度：每 0.25 秒报一次（含本块已写字节），不然
-                // 1MB 一报、30MB/s 就是每秒 30 次主线程事件，界面抖。
-                let now = Date()
-                if now.timeIntervalSince(lastYield) >= 0.25 {
-                    lastYield = now
-                    let base = await queue.completedBytes()
-                    let doneList = await queue.completedIndices()
-                    let (speed, eta) = await tracker.note(
-                        bytes: pendingBytes, doneBytes: base + chunkWritten,
-                        totalBytes: snapshot.totalBytes)
-                    pendingBytes = 0
-                    let rc = await queue.retryCount()
-                    events.yield(.progress(doneBytes: base + chunkWritten, speedBytesPerSec: speed,
-                                           etaSeconds: eta, retryCount: rc, completedChunks: doneList))
-                }
-                subStart = subEnd
             }
+            guard succeeded else {
+                throw lastError ?? Fail("分块 \(idx) 下载失败")
+            }
+            try Task.checkCancellation()
             let (done, completed) = await queue.complete(idx)
             let (speed, eta) = await tracker.note(
-                bytes: pendingBytes, doneBytes: done, totalBytes: snapshot.totalBytes)
-            pendingBytes = 0
+                bytes: 0, doneBytes: done, totalBytes: snapshot.totalBytes)
             let rc = await queue.retryCount()
             events.yield(.progress(doneBytes: done, speedBytesPerSec: speed, etaSeconds: eta,
                                    retryCount: rc, completedChunks: completed))
