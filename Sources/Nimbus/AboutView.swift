@@ -104,6 +104,9 @@ struct AboutView: View {
                         .font(.system(size: 15, weight: .bold))
                         .foregroundColor(state.pal.text)
                         .padding(.bottom, 12)
+                    changelogSection(version: "v0.5.11", date: "2026-12-02", items: [
+                        "深色、浅色主题的弹窗与操作条改用苹果原生 Liquid Glass 的 .regular：.clear 是背板玻璃，透明主题后面是照片壁纸、颜色多，糊出来就透亮；深色、浅色后面是纯色底，没颜色可透，.clear 就只剩一片白/一片黑。换成带一点霜和底色的 .regular 后，纯色底上也能看出来是玻璃，字也好读；透明主题仍用最透的 .clear。设置页玻璃按钮和缓存清除不动。",
+                    ])
                     changelogSection(version: "v0.5.10", date: "2026-12-02", items: [
                         "深色、浅色主题的弹窗与操作条也换成苹果原生 Liquid Glass：三个主题全部只用系统 .glassEffect（.clear），不再手调白底、模糊 px、饱和 %，模糊、饱和、亮度、亮边全由系统自己做，像 iPad 控制中心那样晶莹剔透；圆角不变（弹窗 22、操作条 20），遮罩仍是一层清、周围只有浅浅阴影。文字颜色不变（深色近白、浅色深色），v0.5.8 的手调玻璃只留作 macOS 26 以下的回退。设置页所有按钮也换成同款透明玻璃（.clear，最透的那个变体）：分段选择、清除、在 Finder 中打开、清理缓存与日志、重新校验、清除授权、保存并校验、退出登录等，标签、功能、布局不变，清除按钮短暂显示“✓ 已清除”不变，缓存卡轻 pulse + 数字淡变也不动。",
                     ])

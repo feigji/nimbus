@@ -103,15 +103,19 @@ private struct ModalCard<Content: View>: View {
         .padding(22)
         .frame(width: width)
         if #available(macOS 26, *) {
-            // v0.5.10（用户 2026-12-02 16:41 确认 v0.5.9 透明主题的
-            // .clear 效果就是想要的，让深色、浅色主题也换成苹果的这个）：
-            // 三个主题的弹窗全部只用苹果 Liquid Glass——.glassEffect(.clear)，
-            // 不手调白底、模糊 px、饱和 %，模糊、饱和、亮度、亮边全由系统
-            // 自己做，像 iPad 控制中心那样晶莹剔透。圆角仍 22，阴影仍很轻。
+            // v0.5.11（用户 2026-12-02 16:54 反馈：深色、浅色主题换成
+            // .clear 后弹窗不晶莹了——.clear 是背板玻璃，透明主题后面是
+            // 照片壁纸、颜色多，糊出来就透亮；深色/浅色后面是纯色底，没
+            // 颜色可透，就只剩一片白/一片黑。所以深色、浅色改用 .regular，
+            // 带一点霜和底色，在纯色底上也能看出来是玻璃、字也好读；
+            // 透明主题仍用 .clear，照片上就是想要的效果。两个变体都不
+            // 手调白底、模糊 px、饱和 %，模糊、饱和、亮度、亮边全由系统
+            // 自己做。圆角仍 22，阴影仍很轻。
             // .glassEffect 是 macOS 26 才有的 API，部署目标 macOS 13，
             // 必须用 #available 守门；低于 macOS 26 回退到 v0.5.8 手调玻璃。
             inner
-                .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .glassEffect(state.theme == .transparent ? Glass.clear : Glass.regular,
+                             in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .shadow(color: .black.opacity(0.10), radius: 12, y: 6)
         } else {
             // macOS 26 以下的回退（v0.5.8 手调玻璃）——白底 12% 平铺 +

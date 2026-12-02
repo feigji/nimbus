@@ -249,7 +249,9 @@ struct GlassActionBar: View {
     /// 20px，用最接近的原生 material（thinMaterial，约 22px，贴近
     /// 20px 目标），饱和 100% 只作用在模糊层上、不动文字。v0.5.9 起
     /// 透明主题改用苹果原生 Liquid Glass（.glassEffect），v0.5.10 起
-    /// 三个主题都用原生玻璃；这套手调参数现在只在 macOS 26 以下回退时用。
+    /// 三个主题都用原生玻璃（.clear）；v0.5.11 起深色、浅色改用 .regular、
+    /// 透明主题仍用 .clear（纯色底上 .clear 没颜色可透、不像玻璃）。
+    /// 这套手调参数现在只在 macOS 26 以下回退时用。
     private var tunedFill: Color { Color.white.opacity(0.12) }
     /// 玻璃版描边：1px 半透明亮边，上边最亮、往下渐暗，三个主题统一。
     private var tunedBorderColors: [Color] {
@@ -321,16 +323,18 @@ struct GlassActionBar: View {
         let paddedBar = bar
             .padding(EdgeInsets(top: 12, leading: 24, bottom: 12, trailing: 14))
         if #available(macOS 26, *) {
-            // v0.5.10（用户 2026-12-02 16:41 确认 v0.5.9 透明主题的
-            // .clear 效果就是想要的，让深色、浅色主题也换成苹果的这个）：
-            // 三个主题的操作条全部只用苹果 Liquid Glass——.glassEffect(.clear)，
-            // 不手调白底、模糊 px、饱和 %；模糊、饱和、亮度、亮边全由系统
-            // 自己做，像 iPad 控制中心那样晶莹剔透。GlassEffectContainer
-            // 包着整条，让条内多个玻璃元素需要时能正确合并；圆角仍 20，
-            // 阴影仍很轻。#available 守门，低于 macOS 26 回退手调玻璃。
+            // v0.5.11（用户 2026-12-02 16:54 反馈：深色、浅色主题换成
+            // .clear 后操作条不晶莹了——.clear 是背板玻璃，透明主题后面是
+            // 照片壁纸，糊出来就透亮；深色/浅色后面是纯色底，没颜色可透，
+            // 就只剩一片白/一片黑。所以深色、浅色改用 .regular，带一点霜
+            // 和底色，在纯色底上也能看出来是玻璃、字也好读；透明主题仍用
+            // .clear。GlassEffectContainer 包着整条，让条内多个玻璃元素
+            // 需要时能正确合并；圆角仍 20，阴影仍很轻。#available 守门，
+            // 低于 macOS 26 回退手调玻璃。
             GlassEffectContainer {
                 paddedBar
-                    .glassEffect(.clear, in: RoundedRectangle(cornerRadius: barRadius, style: .continuous))
+                    .glassEffect(state.theme == .transparent ? Glass.clear : Glass.regular,
+                                 in: RoundedRectangle(cornerRadius: barRadius, style: .continuous))
             }
             .shadow(color: .black.opacity(shadowOpacity),
                     radius: shadowRadius, y: shadowY)
