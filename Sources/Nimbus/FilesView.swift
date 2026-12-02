@@ -240,9 +240,9 @@ struct GlassActionBar: View {
     /// 以当前列表里真实可见的选中为准（不用 fSelected.count，见 FilesView.pruneStaleSelection）。
     private var single: Bool { state.selectedEntries().count == 1 }
 
-    /// 玻璃版（对比页定稿 + 用户调参）：圆角 20（程序坞式圆角矩形，
-    /// 不是胶囊），三个主题统一。
-    private var barRadius: CGFloat { 20 }
+    /// 玻璃版圆角：深色、浅色回到 v0.5.4 的胶囊 999（用户 2026-12-02
+    /// 20:29、20:31 点名要黑白操作条都用 v0.5.4 的样子）；透明主题保持圆角 20。
+    private var barRadius: CGFloat { state.theme == .transparent ? 20 : 999 }
 
     /// v0.5.8 手调玻璃（用户 2026-12-01 10:40 点选确认：周围 0px、弹窗
     /// 12% / 20px、饱和 100%）：白底 12% 平铺 + 顶部亮面；自身模糊
@@ -322,7 +322,63 @@ struct GlassActionBar: View {
         // （见本 struct 顶部注释）。
         let paddedBar = bar
             .padding(EdgeInsets(top: 12, leading: 24, bottom: 12, trailing: 14))
-        if #available(macOS 26, *) {
+        if state.dark {
+            // v0.5.17：深色操作条回到 v0.5.4 的 .hudWindow 配方（用户
+            // 2026-12-02 20:29 点名要的）：GlassBackground()（NSVisualEffectView，
+            // material .hudWindow、blendingMode .withinWindow）+ 白渐变
+            // （0.13/0.045/0.07）+ 1px 亮边（白 0.42/0.22/0.10）+ 阴影
+            // 黑 0.38/21/9，胶囊圆角 999。不再走原生 .glassEffect（.regular
+            // 在纯色深底上看着发闷）。所有 macOS 版本都走这套（.hudWindow
+            // 是老 AppKit API，不用 #available 守门）。浅色走下面的 G 方案
+            // 分支，透明主题不动。
+            paddedBar
+                .background(
+                    ZStack {
+                        GlassBackground()
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.13), Color.white.opacity(0.045),
+                                     Color.white.opacity(0.07)],
+                            startPoint: .top, endPoint: .bottom)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: barRadius, style: .continuous))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: barRadius, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(colors: [Color.white.opacity(0.42), Color.white.opacity(0.22),
+                                                    Color.white.opacity(0.10)],
+                                startPoint: .top, endPoint: .bottom),
+                            lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.38), radius: 21, y: 9)
+        } else if state.theme == .light {
+            // v0.5.17：浅色操作条回到 v0.5.4 的 G 方案（用户 2026-12-02
+            // 20:31 补充点名要的）：全透明玻璃——不用 .hudWindow（它自带
+            // 深色底，会把条子染暗），只靠 ultraThinMaterial 的模糊 + 一丝
+            // 白亮面成形；可读性全靠近黑的字，删除仍是红色。1px 亮边
+            // （白 0.65/0.35/0.20）+ 阴影黑 0.20/24/10，胶囊圆角 999。
+            // 所有 macOS 版本都走这套（.ultraThinMaterial 是老 API，
+            // 不用 #available 守门）。透明主题不动。
+            paddedBar
+                .background(
+                    ZStack {
+                        Color.clear.background(.ultraThinMaterial)
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.05), Color.white.opacity(0.0)],
+                            startPoint: .top, endPoint: .bottom)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: barRadius, style: .continuous))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: barRadius, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(colors: [Color.white.opacity(0.65), Color.white.opacity(0.35),
+                                                    Color.white.opacity(0.20)],
+                                startPoint: .top, endPoint: .bottom),
+                            lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.20), radius: 24, y: 10)
+        } else if #available(macOS 26, *) {
             // v0.5.11（用户 2026-12-02 16:54 反馈：深色、浅色主题换成
             // .clear 后操作条不晶莹了——.clear 是背板玻璃，透明主题后面是
             // 照片壁纸，糊出来就透亮；深色/浅色后面是纯色底，没颜色可透，
@@ -330,10 +386,11 @@ struct GlassActionBar: View {
             // 和底色，在纯色底上也能看出来是玻璃、字也好读；透明主题仍用
             // .clear。GlassEffectContainer 包着整条，让条内多个玻璃元素
             // 需要时能正确合并；圆角仍 20，阴影仍很轻。#available 守门，
-            // 低于 macOS 26 回退手调玻璃。
+            // 低于 macOS 26 回退手调玻璃。v0.5.17 起深色、浅色不再走这里
+            // （上面的 .hudWindow / G 方案分支），这条只剩透明主题（.clear）。
             GlassEffectContainer {
                 paddedBar
-                    .glassEffect(state.theme == .transparent ? Glass.clear : Glass.regular,
+                    .glassEffect(Glass.clear,
                                  in: RoundedRectangle(cornerRadius: barRadius, style: .continuous))
             }
             .shadow(color: .black.opacity(shadowOpacity),

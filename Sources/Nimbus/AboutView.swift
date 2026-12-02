@@ -104,6 +104,9 @@ struct AboutView: View {
                         .font(.system(size: 15, weight: .bold))
                         .foregroundColor(state.pal.text)
                         .padding(.bottom, 12)
+                    changelogSection(version: "v0.5.17", date: "2026-12-02", items: [
+                        "黑色、白色主题的操作条都回到 v0.5.4 的配方：深色是 .hudWindow 毛玻璃（NSVisualEffectView）+ 白渐变（0.13/0.045/0.07）+ 1px 亮边（白 0.42/0.22/0.10）+ 阴影黑 0.38/21/9；浅色是 v0.5.0 的 G 方案——全透明玻璃，不用 .hudWindow（它自带深色底，会把条子染暗），只靠 ultraThinMaterial 的模糊 + 一丝白亮面，1px 亮边（白 0.65/0.35/0.20）+ 阴影黑 0.20/24/10；两个主题都是胶囊圆角 999，不再走原生 .glassEffect（.regular 在纯色底上看着发闷）。透明主题的操作条不动（仍是原生玻璃 .clear、圆角 20），弹窗、窗口透明度滑杆、纯色背景、点空白处关弹窗也都不动。",
+                    ])
                     changelogSection(version: "v0.5.16", date: "2026-12-02", items: [
                         "弹窗透明度拿掉了：苹果的玻璃本来就没有不透明度参数，之前用 .regular 与 .clear 两层玻璃交叉淡变来绕路，结果两层没尺寸的玻璃胀满整窗——弹窗一开整窗都上了一层雾，还看不见卡片边，点空白处也关不掉。现在弹窗回到一层原生玻璃、直接画在卡片上（透明主题 .clear，浅色、深色 .regular，圆角 22），玻璃只在卡片里、只有主窗口加弹窗两个窗口，雾没了，点空白处关弹窗也通了。窗口透明度滑杆保留（0–60%，默认 0% 纯白），窗口纯色平铺、点空白处关弹窗、操作条玻璃都不动。",
                     ])
