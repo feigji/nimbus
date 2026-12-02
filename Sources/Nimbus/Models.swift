@@ -23,6 +23,19 @@ struct ShareItem: Identifiable {
     var id: String { fsId.isEmpty ? name : fsId }
 }
 
+/// 转存存入位置的常用预设（v0.5.20）：名字 + 文件夹路径 + SF Symbol 图标名，
+/// 存在 settings.json 的 destPresets 里；默认音乐、视频两个。
+struct DestPreset: Codable, Identifiable, Equatable {
+    var id: String = UUID().uuidString
+    var name: String
+    var path: String
+    var icon: String
+    static var defaults: [DestPreset] {
+        [DestPreset(name: "音乐", path: "/我的资源/音乐", icon: "music.note"),
+         DestPreset(name: "视频", path: "/我的资源/视频", icon: "film")]
+    }
+}
+
 enum Page: Equatable {
     case dash, files, tasks, transfer, recycle, settings, perf, about
 }

@@ -106,7 +106,7 @@ enum JobResult {
     case loginScript(Result<String, String>)
     case logout(Result<Any, String>)
     case transferList(Result<Any, String>)
-    case transferGo(Result<String, String>)
+    case transferGo(Result<(Int, String), String>)
     case lsBd(ListTarget, Result<Any, String>)
     case share(Result<(link: String, pwd: String), String>)
     case getContent(Result<Any, String>)
@@ -340,8 +340,10 @@ final class Engine {
     /// 转存复合流程：bdpan transfer 落 bdpan 区 → 需要时用全盘 API move 归位。
     /// 转存本身只能走 bdpan 子进程（开放 API 没有分享链接转存接口）；归位那步
     /// 已走进程内 xpan moveTo，有 token 才归位，无 token 时留在 bdpan 区并提示。
+    /// 成功返回（实际存入的文件数，说明文字）：v0.5.20 转存页只显示一行
+    /// “已存入 N 个文件”，个数从这里来——选了哪些就数哪些，整包就数根目录列出的。
     private func doTransfer(url: String, pwd: String, fsids: [String]?,
-                            names: [String], dest: String) -> Result<String, String> {
+                            names: [String], dest: String) -> Result<(Int, String), String> {
         var names = names
         // 整包且不知道文件名时，先 list 根目录拿名字（归位要用）
         if fsids == nil && names.isEmpty {
@@ -367,13 +369,13 @@ final class Engine {
             }
         }
         if dest.isEmpty || dest == BDPAN_ZONE {
-            return .success("转存成功，已存入我的应用数据 / bdpan")
+            return .success((names.count, "转存成功，已存入我的应用数据 / bdpan"))
         }
         // 归位
         let xp: XpanClient
         switch xpan() {
         case .failure:
-            return .success("转存成功（文件在 bdpan 区）。归位到 \(dest) 需要全盘 API 授权，请到设置页完成授权后在文件页手动移动。")
+            return .success((names.count, "转存成功（文件在 bdpan 区）。归位到 \(dest) 需要全盘 API 授权，请到设置页完成授权后在文件页手动移动。"))
         case .success(let x):
             xp = x
         }
@@ -408,7 +410,7 @@ final class Engine {
         if !renamed.isEmpty {
             msg += "（目标同名已自动改名：\(renamed.joined(separator: "、"))）"
         }
-        return .success(msg)
+        return .success((moved, msg))
     }
 
     /// 转存归位 errno 12 的兜底诊断（见 doTransfer）：

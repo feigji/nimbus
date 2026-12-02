@@ -3,6 +3,13 @@ import AppKit
 import Combine
 import Darwin // 性能采样用 Mach task_info（进程内取数，不起 ps 子进程）
 
+/// 转存结果行（v0.5.20）：一行文字 + 右边一个点按即清空的按钮。
+/// success 带转存成功的文件数；failure 不带原因（链接有问题时用户
+/// 直接点 Clear 重来，不用看报错细节）。
+enum TransferOutcome: Equatable {
+    case none, transferring, success(count: Int), failure
+}
+
 let NOTICE_SUMMARY = """
 安全须知（摘要）
 1. 本应用通过百度官方工具 bdpan 操作你的百度网盘，授权后仅能访问网盘中「我的应用数据 / bdpan」文件夹。
@@ -140,7 +147,14 @@ final class AppState: ObservableObject {
     @Published var tSourceDir = ""
     @Published var tItems: [ShareItem] = []
     @Published var tSelected: Set<String> = []
-    @Published var tResult = ""
+    /// 转存结果行（v0.5.20）：成功只一行“已存入 N 个文件”+ OK，失败只一行
+    /// “转存失败”+ Clear，都由用户点按清空整页；转存中显示“正在转存…”。
+    /// 没有任务卡、没有进度条、没有历史。失败一律中性灰，绝不用红字。
+    @Published var tOutcome: TransferOutcome = .none
+    /// 分享列表状态行（目录空 / 浏览失败）：中性灰小字，显示在文件树位置。
+    @Published var tListMsg = ""
+    /// 存入位置常用预设（settings.json 的 destPresets，默认音乐/视频）。
+    @Published var tDestPresets: [DestPreset] = DestPreset.defaults
     @Published var tDest = BDPAN_ZONE
 
     // 回收站
@@ -339,6 +353,21 @@ final class AppState: ObservableObject {
         if let c = jnum(jval(v, "downloadChunkSizeMB"))?.intValue, [1, 2, 4, 8].contains(c) {
             downloadChunkSizeMB = c
         }
+        // 转存常用存入位置（v0.5.20 新键；没有时用默认的音乐/视频；
+        // 有但为空数组时就是用户全删光了，只剩手动选择，不补默认）。
+        if let arr = jarr(jval(v, "destPresets")) {
+            var loaded: [DestPreset] = []
+            for it in arr {
+                let name = jstr(it, "name"), path = jstr(it, "path")
+                guard !name.isEmpty, !path.isEmpty else { continue }
+                let id = jstr(it, "id")
+                let icon = jstr(it, "icon")
+                loaded.append(DestPreset(id: id.isEmpty ? UUID().uuidString : id,
+                                         name: name, path: path,
+                                         icon: icon.isEmpty ? "folder" : icon))
+            }
+            tDestPresets = loaded
+        }
     }
 
     func saveSettings() {
@@ -353,7 +382,10 @@ final class AppState: ObservableObject {
                                 "uploadParallelism": NSNumber(value: uploadParallelism),
                                 "downloadParallelism": NSNumber(value: downloadParallelism),
                                 "downloadChunkSizeMB": NSNumber(value: downloadChunkSizeMB),
-                                "streamCacheCapGB": NSNumber(value: streamCacheCapGB)]
+                                "streamCacheCapGB": NSNumber(value: streamCacheCapGB),
+                                "destPresets": tDestPresets.map {
+                                    ["id": $0.id, "name": $0.name, "path": $0.path, "icon": $0.icon]
+                                }]
         guard let data = try? JSONSerialization.data(withJSONObject: v),
               let s = String(data: data, encoding: .utf8) else { return }
         try? FileManager.default.createDirectory(
@@ -577,6 +609,8 @@ final class AppState: ObservableObject {
                 tokenMsg = "退出登录失败：\(e)"
             }
         case .transferList(let r):
+            // 新链接一加载，旧的转存结果行就清掉（成功/失败的 OK/Clear 行不留着）。
+            tOutcome = .none
             switch r {
             case .success(let v):
                 tItems = []
@@ -592,15 +626,15 @@ final class AppState: ObservableObject {
                         ))
                     }
                 }
-                tResult = tItems.isEmpty
-                    ? "这个目录是空的。"
-                    : "共 \(tItems.count) 项，勾选后点「转存选中」。"
-            case .failure(let e):
-                tResult = "浏览失败：\(e)"
+                tListMsg = tItems.isEmpty ? "这个目录是空的。" : ""
+            case .failure:
+                tItems = []
+                tSelected = []
+                tListMsg = "浏览失败，请检查链接和提取码后重试。"
             }
         case .transferGo(let r):
             switch r {
-            case .success(let msg):
+            case .success(let (count, msg)):
                 logActivity("转存：\(msg)")
                 // 转存成功后清空输入与列表（存入位置 tDest 保留），避免旧链接被重复转存。
                 tURL = ""
@@ -608,13 +642,14 @@ final class AppState: ObservableObject {
                 tItems = []
                 tSelected = []
                 tSourceDir = ""
-                tResult = msg.isEmpty ? "转存成功，已清空。" : "\(msg) 已清空。"
+                tListMsg = ""
+                tOutcome = .success(count: count)
                 fLoaded = false
                 // 转存改了网盘内容：下次文件列表回来后立即刷首页，不等 30 秒定时器。
                 dashRefreshPending = true
                 accountRefreshPending = true
-            case .failure(let e):
-                tResult = "转存失败：\(e)"
+            case .failure:
+                tOutcome = .failure
             }
         case .lsBd(let target, let r):
             switch r {
@@ -1000,14 +1035,18 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// 转存页「清空」按钮：清链接、提取码、列表、勾选与浏览目录，不清存入位置。
-    func clearTransferInput() {
+    /// 转存页整页清空（v0.5.20）：链接、提取码、列表、勾选、浏览目录、
+    /// 列表状态与结果行全清，存入位置回到初始（bdpan 区）。
+    /// 链接框里的 ×、结果行的 OK / Clear 共用这一个入口。
+    func clearTransferPage() {
         tURL = ""
         tPwd = ""
         tItems = []
         tSelected = []
         tSourceDir = ""
-        tResult = ""
+        tListMsg = ""
+        tOutcome = .none
+        tDest = BDPAN_ZONE
     }
 
     /// 选中条目（按当前列表顺序）：详情弹窗 / 检查栏用
