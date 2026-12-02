@@ -20,6 +20,29 @@ import SwiftUI
 ///   （成功“已存入 N 个文件”+ OK，失败“转存失败”+ Clear，点按即整页清空），
 ///   没有任务卡、没有历史。失败一律中性灰，绝不用红字。
 /// - 标题下面没有副标题小字（v0.5.21 拿掉）。
+/// - v0.5.22 修两处（用户 2026-12-02 23:31 实测）：① 文件勾选框点不上——
+///   勾选框是 20×20 的裸 Button，没有自己的点按区，旁边文件夹名按钮的
+///   label 里有个 Spacer、把整行剩下的宽度都占了，行本身又挂着
+///   .contentShape(Rectangle())，点按容易被隔壁按钮的展开区吃掉（与
+///   v0.5.21 修存入位置行是同一类毛病）。修法与存入位置行同款：勾选框
+///   单独成 Button、30×30 点按区 + 自己带 .contentShape、悬停有反馈；
+///   文件名按钮自己也带 .contentShape；行外层的 .contentShape 拿掉，
+///   不再替整行重划命中区。点按路径验过：Button → toggleSelection →
+///   tSelected（@Published Set<String>）→ 行选中态 + 表头计数。
+///   ② 进文件夹、回上级没有动画还卡：原因有二——行上的动画挂在
+///   state.tItems.count 上，新旧目录项数一样时（比如 2 项进 2 项）根本
+///   不触发；bdpan 子进程其实一直在后台 engineQueue 跑、没堵主线程，
+///   卡的感觉来自“点了没反馈、列表突然一换”。修法：列表容器按目录
+///   .id() 换掉，进/出带方向的滑入滑出（进子目录从右入、回上级从左入，
+///   0.3s easeInOut）；目录加载时旧列表留在原地微淡 + 表头转小圈，
+///   新列表回来才滑过去。③ 底下“转存整包 / 全选 / 清空勾选”那排按钮
+///   整个删掉（演示页根本没有）：全选改成文件列表头“共 N 项”旁边一个
+///   “全选”，点一下全选、再点一下取消全选；转存只留步骤 3 存入位置那
+///   里的大按钮（没选显示“转存整包”，选了显示“转存选中（N）”，逻辑
+///   不变）；清页面只用链接框右边的 ×。④ 版式放宽松（用户 23:32）：
+///   存入位置卡片与行按演示页的上下结构重排——行够高够宽，名字在上、
+///   路径在下、图标在左放大，行距、卡片内边距都加大；管理面板的输入项也不
+///   再挤在一行；整页各块间距、输入框、文件行、按钮都同步放大。
 /// - 文件图标与文件页同一套 FileGlyph（苹果原生 Finder 图标），按钮全部用
 ///   苹果原生样式（.borderedProminent / .bordered / .plain），不用
 ///   Theme.swift 的手绘按钮壳；展开、结果行都有淡入淡出，不生硬。
@@ -38,6 +61,15 @@ struct TransferView: View {
     /// 行要有看得见的悬停反馈，点下去才知道点到了（v0.5.20 的行没有任何
     /// 悬停反馈，看着像点不动）。
     @State private var hoveredDestRow: String? = nil
+    /// 文件列表当前展示的目录（v0.5.22）：目录切换的动画挂在这里——新列表
+    /// 回来后才 withAnimation 改 displayedDir，列表容器按它 .id() 换掉，
+    /// 滑入/滑出才有地方挂。直接拿 tSourceDir 当 id 会在点进文件夹的瞬间
+    /// （新列表还没回来）就把旧列表换掉，动画和加载态都乱掉。
+    @State private var displayedDir = ""
+    /// 目录切换方向：进子目录 +1（新列表从右滑入），回上级 -1（从左滑入）。
+    @State private var dirNavDirection = 1
+    /// 悬停在哪个文件行的勾选框上（fsId）：勾选框要有看得见的悬停反馈，
+    /// 点下去才知道点到了（v0.5.21 存入位置行同款修法）。
     /// 正在编辑的常用位置 id（nil = 没在编辑）；新加时 isAddingPreset = true。
     @State private var editingPresetID: String? = nil
     @State private var isAddingPreset = false
@@ -85,6 +117,22 @@ struct TransferView: View {
         return "选择文件夹…"
     }
 
+    /// 正在加载新一层目录（v0.5.22）：bdpan 子进程在后台 engineQueue 跑，
+    /// 主线程没堵——之前“卡”的感觉来自点了没反馈、列表突然一换。加载时
+    /// 旧列表留在原地（只微微变淡）+ 表头转个小圈，新列表回来才滑过去。
+    /// busy 的标签就是 send 时传的 "正在读取分享内容"（转存中的
+    /// "正在转存…" 不算，避免转存时表头误转）。
+    private var listLoading: Bool { state.busy == "正在读取分享内容" }
+
+    /// 当前列表是不是全选了（全选按钮的文案与动作都由它派生）。
+    private var allSelected: Bool {
+        !state.tItems.isEmpty && state.tItems.allSatisfy { state.tSelected.contains($0.fsId) }
+    }
+
+    /// 一键全选 / 取消全选（v0.5.22）：放在文件列表头“共 N 项”旁边，
+    /// 点一下全选、再点一下取消全选。底下那排“全选 / 清空勾选”删掉了，
+    /// 清页面只用链接框右边的 ×。
+
     /// 选一个存入位置：唯一入口，点按只改 tDest 这一个值，
     /// 选中态（勾号、高亮）全由 tDest 派生，不另存一份选中状态。
     private func selectDestination(_ path: String) {
@@ -103,7 +151,7 @@ struct TransferView: View {
 
                 // 步骤 1：粘贴链接。一开始页面只有这一步。
                 stepLabel(number: "①", title: "粘贴链接")
-                    .padding(.top, 12)
+                    .padding(.top, 20)
                 linkRow
 
                 // 步骤 2、3：链接识别出来、分享加载完才出现（shareLoaded），
@@ -111,7 +159,7 @@ struct TransferView: View {
                 if shareLoaded {
                     VStack(alignment: .leading, spacing: 0) {
                         stepLabel(number: "②", title: "选择文件")
-                            .padding(.top, 16)
+                            .padding(.top, 24)
                         breadcrumbRow
                         fileTree
                     }
@@ -119,24 +167,42 @@ struct TransferView: View {
 
                     VStack(alignment: .leading, spacing: 0) {
                         destCard
-                        transferButtons
+                        // 转存只留这一个大按钮（v0.5.22）：底下“转存整包 /
+                        // 全选 / 清空勾选”那排整个删掉，演示页根本没有。
+                        // 没选文件显示“转存整包”，选了显示“转存选中（N）”，
+                        // 逻辑不变；清页面只用链接框右边的 ×。
+                        Button(transferTitle) { startTransfer() }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.large)
+                            .disabled(busy || urlText.isEmpty)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 20)
                     }
                     .transition(.opacity)
                 }
                 resultLine
             }
-            // 各页整体往上提：内容区顶部内边距 22→10（左右 24、下边 24 不变）。
-            .padding(EdgeInsets(top: 10, leading: 24, bottom: 24, trailing: 24))
+            // 整页放宽松（v0.5.22）：内容区内边距加大，各块之间留够位置。
+            .padding(EdgeInsets(top: 18, leading: 30, bottom: 32, trailing: 30))
             .animation(.easeInOut(duration: 0.3), value: shareLoaded)
             .onChange(of: state.tURL) { _ in scheduleAutoLoad() }
             .onChange(of: busy) { _ in if !busy { tryAutoLoad() } }
+            // 目录切换的动画触发点：新列表的 id 回来后才改 displayedDir，
+            // 列表容器按它换掉、带方向滑过去；项数一样时（2 项进 2 项）
+            // count 不变，挂在 count 上的动画根本不触发，这就是之前
+            // “打开文件夹没有一点动画”的原因。
+            .onChange(of: state.tItems.map(\.id)) { _ in
+                withAnimation(.easeInOut(duration: 0.3)) {
+                    displayedDir = state.tSourceDir
+                }
+            }
         }
     }
 
     /// 步骤小标题（演示页的 ①②③）：一节一个，不跟卡片里的标题重复。
     private func stepLabel(number: String, title: String) -> some View {
         Text("\(number) \(title)")
-            .font(.system(size: 13, weight: .semibold))
+            .font(.system(size: 14, weight: .semibold))
             .foregroundColor(state.pal.muted)
     }
 
@@ -148,37 +214,37 @@ struct TransferView: View {
         HStack(spacing: 12) {
             HStack(spacing: 9) {
                 Image(systemName: "link")
-                    .font(.system(size: 13))
+                    .font(.system(size: 14))
                     .foregroundColor(state.pal.muted)
                 TextField("https://pan.baidu.com/s/…（粘贴分享链接）", text: $state.tURL)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 14))
+                    .font(.system(size: 15))
                 if !state.tURL.isEmpty {
                     Button {
                         clearPage()
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 15))
+                            .font(.system(size: 16))
                             .foregroundColor(state.pal.faint)
                     }
                     .buttonStyle(.plain)
                     .help("清空，重新选链接")
                 }
             }
-            .padding(.horizontal, 15)
-            .padding(.vertical, 12)
-            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(state.pal.inputBg))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
+            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(state.pal.inputBg))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .strokeBorder(state.pal.inputStroke, lineWidth: 1))
 
             TextField("提取码（如有）", text: $state.tPwd)
                 .textFieldStyle(.plain)
-                .font(.system(size: 14))
-                .padding(.horizontal, 15)
-                .padding(.vertical, 12)
-                .frame(width: 170)
-                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(state.pal.inputBg))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .font(.system(size: 15))
+                .padding(.horizontal, 18)
+                .padding(.vertical, 16)
+                .frame(width: 190)
+                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(state.pal.inputBg))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .strokeBorder(state.pal.inputStroke, lineWidth: 1))
         }
     }
@@ -255,7 +321,7 @@ struct TransferView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 Text("③ 存入位置")
-                    .font(.system(size: 14))
+                    .font(.system(size: 15))
                     .foregroundColor(state.pal.muted)
                 Spacer()
                 Button {
@@ -265,14 +331,14 @@ struct TransferView: View {
                     }
                 } label: {
                     Image(systemName: "gearshape")
-                        .font(.system(size: 14))
+                        .font(.system(size: 15))
                         .foregroundColor(state.pal.muted)
                 }
                 .buttonStyle(.plain)
                 .help("管理存储位置")
             }
-            .padding(.horizontal, 15)
-            .padding(.top, 12)
+            .padding(.horizontal, 20)
+            .padding(.top, 18)
 
             // 存入位置一开始只有“手动选择”这一行；常用位置是用户自己建的，
             // 加完才出现在这里，手动选择永远在最下面。
@@ -289,63 +355,65 @@ struct TransferView: View {
 
             if !state.hasToken {
                 Text("未授权全盘 API：转存先落在 bdpan 区，选中的常用位置需授权后才能归位。")
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 13))
                     .foregroundColor(state.pal.faint)
-                    .padding(.horizontal, 15)
-                    .padding(.top, 8)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 12)
             }
 
             if showDestManager {
                 destManagerPanel
             }
         }
-        .padding(.bottom, 12)
+        .padding(.bottom, 20)
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(state.pal.inputBg))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
             .strokeBorder(state.pal.inputStroke, lineWidth: 1))
-        .padding(.top, 12)
+        .padding(.top, 16)
     }
 
-    /// 存入位置一行：整行都是点按目标——.contentShape(Rectangle())
-    /// 让 Spacer 中间和未选中时的全清底也算点按区（v0.5.20 的行只有
-    /// .buttonStyle(.plain)，中间空白点按容易落空、又没有任何悬停反馈，
-    /// 看着像点不动）；悬停时行底微微提亮，点下去立刻有勾号和高亮。
-    /// 点按只走 selectDestination，不直接改别的、不另存选中状态。
+    /// 存入位置一行（v0.5.22 按演示页的上下结构重排，不再挤在一行）：
+    /// 上下结构——上面一行是图标 + 名字 + 右边勾号，下面一行是路径；
+    /// 行够高够宽（上下 14、左右 20），行与行之间隔 10。整行都是点按
+    /// 目标——.contentShape(Rectangle()) 让中间空白也算点按区；悬停时
+    /// 行底微微提亮，点下去立刻有勾号和高亮。点按只走 selectDestination，
+    /// 不直接改别的、不另存选中状态。
     private func destRow(id: String, icon: String, name: String, sub: String,
                          selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: icon)
-                    .font(.system(size: 15))
-                    .foregroundColor(state.pal.accent)
-                    .frame(width: 22)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(name)
-                        .font(.system(size: 14, weight: selected ? .semibold : .regular))
-                        .foregroundColor(state.pal.text)
-                    Text(sub)
-                        .font(.system(size: 12.5))
-                        .foregroundColor(state.pal.faint)
-                        .lineLimit(1)
-                }
-                Spacer()
-                if selected {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 13, weight: .semibold))
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 12) {
+                    Image(systemName: icon)
+                        .font(.system(size: 18))
                         .foregroundColor(state.pal.accent)
+                        .frame(width: 28)
+                    Text(name)
+                        .font(.system(size: 15, weight: selected ? .semibold : .regular))
+                        .foregroundColor(state.pal.text)
+                    Spacer()
+                    if selected {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(state.pal.accent)
+                    }
                 }
+                Text(sub)
+                    .font(.system(size: 13))
+                    .foregroundColor(state.pal.faint)
+                    .lineLimit(1)
+                    .padding(.leading, 40)
             }
-            .padding(.horizontal, 15)
-            .padding(.vertical, 9)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(selected ? state.pal.accentSoft
                               : (hoveredDestRow == id ? state.pal.hoverBg : Color.clear)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hoveredDestRow = $0 ? id : nil }
-        .padding(.horizontal, 6)
-        .padding(.top, 6)
+        .padding(.horizontal, 8)
+        .padding(.top, 10)
     }
 
     /// 手动选择：打开文件夹选择弹窗（forMove=false 时确认后只改 tDest，
@@ -369,30 +437,30 @@ struct TransferView: View {
     /// 在 @Published 数组元素上，敲一个字就触发一次重绘、输入框反复丢
     /// 焦点，没法正常改名改路径。
     private var destManagerPanel: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Divider().padding(.horizontal, 15)
+        VStack(alignment: .leading, spacing: 14) {
+            Divider().padding(.horizontal, 20)
             Text("管理存储位置")
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundColor(state.pal.text)
-                .padding(.horizontal, 15)
+                .padding(.horizontal, 20)
             if state.tDestPresets.isEmpty {
                 Text("还没有常用位置，点下面“添加位置”新建一个。")
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 13))
                     .foregroundColor(state.pal.faint)
-                    .padding(.horizontal, 15)
+                    .padding(.horizontal, 20)
             }
             ForEach(state.tDestPresets) { preset in
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     Image(systemName: preset.icon)
-                        .font(.system(size: 15))
+                        .font(.system(size: 17))
                         .foregroundColor(state.pal.accent)
-                        .frame(width: 28, height: 28)
-                    VStack(alignment: .leading, spacing: 1) {
+                        .frame(width: 32, height: 32)
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(preset.name)
-                            .font(.system(size: 13.5))
+                            .font(.system(size: 14))
                             .foregroundColor(state.pal.text)
                         Text(preset.path)
-                            .font(.system(size: 12))
+                            .font(.system(size: 12.5))
                             .foregroundColor(state.pal.faint)
                             .lineLimit(1)
                     }
@@ -401,7 +469,7 @@ struct TransferView: View {
                         openPresetEditor(preset)
                     } label: {
                         Image(systemName: "pencil")
-                            .font(.system(size: 13))
+                            .font(.system(size: 14))
                             .foregroundColor(state.pal.muted)
                     }
                     .buttonStyle(.plain)
@@ -410,13 +478,14 @@ struct TransferView: View {
                         deletePreset(preset)
                     } label: {
                         Image(systemName: "trash")
-                            .font(.system(size: 13))
+                            .font(.system(size: 14))
                             .foregroundColor(state.pal.muted)
                     }
                     .buttonStyle(.plain)
                     .help("删除这个位置")
                 }
-                .padding(.horizontal, 15)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 6)
             }
             if editingPresetID != nil || isAddingPreset {
                 presetEditorForm
@@ -430,18 +499,20 @@ struct TransferView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .padding(.horizontal, 15)
+                .padding(.horizontal, 20)
             }
         }
-        .padding(.bottom, 4)
+        .padding(.bottom, 8)
         .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
-    /// 新建 / 编辑常用位置的表单：图标、名字、路径都是草稿，保存才写回。
+    /// 新建 / 编辑常用位置的表单（v0.5.22）：输入项分行放，不再挤在一行——
+    /// 第一行图标 + 名字，第二行路径通栏，第三行保存 / 取消。
+    /// 图标、名字、路径都是草稿，保存才写回。
     private var presetEditorForm: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Divider().padding(.horizontal, 15)
-            HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
+            Divider().padding(.horizontal, 20)
+            HStack(spacing: 12) {
                 Menu {
                     ForEach(destIconChoices, id: \.self) { icon in
                         Button {
@@ -452,22 +523,22 @@ struct TransferView: View {
                     }
                 } label: {
                     Image(systemName: draftIcon)
-                        .font(.system(size: 15))
+                        .font(.system(size: 17))
                         .foregroundColor(state.pal.accent)
-                        .frame(width: 28, height: 28)
+                        .frame(width: 32, height: 32)
                 }
                 .menuStyle(.borderlessButton)
                 .help("换个图标")
                 TextField("名字，如 电影", text: $draftName)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 13.5))
-                    .frame(width: 90)
-                TextField("文件夹路径，如 /我的资源/Movie", text: $draftPath)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13.5))
+                    .font(.system(size: 14))
             }
-            .padding(.horizontal, 15)
-            HStack(spacing: 10) {
+            .padding(.horizontal, 20)
+            TextField("文件夹路径，如 /我的资源/Movie", text: $draftPath)
+                .textFieldStyle(.plain)
+                .font(.system(size: 14))
+                .padding(.horizontal, 20)
+            HStack(spacing: 12) {
                 Button("保存") { savePresetEditor() }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
@@ -477,7 +548,7 @@ struct TransferView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
             }
-            .padding(.horizontal, 15)
+            .padding(.horizontal, 20)
         }
     }
 
@@ -538,16 +609,17 @@ struct TransferView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                     Text("当前目录：\(state.tSourceDir)")
-                        .font(.system(size: 13))
+                        .font(.system(size: 13.5))
                         .foregroundColor(state.pal.muted)
                 }
-                .padding(.top, 12)
+                .padding(.top, 16)
             }
         }
     }
 
     private func goParent() {
         guard !busy else { return }
+        dirNavDirection = -1
         let parent: String
         if let idx = state.tSourceDir.lastIndex(of: "/"),
            idx != state.tSourceDir.startIndex {
@@ -570,17 +642,27 @@ struct TransferView: View {
         Group {
             if !state.tItems.isEmpty {
                 VStack(spacing: 0) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 10) {
                         Text("共 \(state.tItems.count) 项")
+                        // 一键全选（v0.5.22）：点一下全选、再点一下取消全选。
+                        // 之前在页面底下那排按钮里，跟演示页对不上，拿掉了。
+                        Button(allSelected ? "取消全选" : "全选") { toggleSelectAll() }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         Spacer()
-                        Text(hasSelection
-                             ? "已选 \(state.tSelected.count) 项，共 \(fmtSize(selectedSize))"
-                             : "勾选后点转存")
+                        if listLoading {
+                            ProgressView().controlSize(.small)
+                            Text("正在读取…")
+                        } else {
+                            Text(hasSelection
+                                 ? "已选 \(state.tSelected.count) 项，共 \(fmtSize(selectedSize))"
+                                 : "勾选后点转存")
+                        }
                     }
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 13))
                     .foregroundColor(state.pal.faint)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 14)
                     Divider()
                     ForEach(Array(state.tItems.enumerated()), id: \.element.id) { idx, item in
                         fileRow(item)
@@ -589,64 +671,86 @@ struct TransferView: View {
                                        value: state.tItems.count)
                     }
                 }
-                .cardStyle(state.pal, padding: 10)
-                .padding(.top, 12)
+                // 目录切换的动画就挂在这里（v0.5.22）：容器按 displayedDir 换
+                // id，进子目录从右滑入、回上级从左滑入；加载时旧列表微淡、
+                // 不突然消失也不突然一换。
+                .id("tree-\(displayedDir)")
+                .transition(.asymmetric(
+                    insertion: .move(edge: dirNavDirection > 0 ? .trailing : .leading)
+                        .combined(with: .opacity),
+                    removal: .move(edge: dirNavDirection > 0 ? .leading : .trailing)
+                        .combined(with: .opacity)))
+                .opacity(listLoading ? 0.55 : 1)
+                .animation(.easeInOut(duration: 0.2), value: listLoading)
+                .cardStyle(state.pal, padding: 18)
+                .padding(.top, 16)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             } else if !state.tListMsg.isEmpty {
                 Text(state.tListMsg)
-                    .font(.system(size: 13.5))
+                    .font(.system(size: 14))
                     .foregroundColor(state.pal.muted)
-                    .padding(.top, 12)
+                    .padding(.top, 16)
                     .transition(.opacity)
             }
         }
-        .animation(.easeInOut(duration: 0.3), value: state.tItems.isEmpty)
+        .animation(.easeInOut(duration: 0.3), value: displayedDir)
     }
 
-    /// 一行：左边的勾选框单独可点（只勾选，不进目录），右边的名字单独可点
-    /// （文件夹进下一层，文件勾选）。图标与文件页同一套 FileGlyph。
+    /// 一行（v0.5.22 勾选框修法，与 v0.5.21 存入位置行同款）：勾选框单独
+    /// 成 Button、30×30 点按区 + 自己带 .contentShape，悬停有反馈；
+    /// 文件名按钮自己也带 .contentShape；行外层的 .contentShape 拿掉——
+    /// 它替整行重划命中区，是点按被隔壁按钮吃掉的头号嫌疑。点按路径：
+    /// Button → toggleSelection → tSelected（@Published）→ 行选中态
+    /// + 表头计数，中间没有别的守卫会拦（busy 时进目录才拦，勾选不拦）。
     private func fileRow(_ item: ShareItem) -> some View {
         let selected = state.tSelected.contains(item.fsId)
-        return HStack(spacing: 13) {
+        return HStack(spacing: 14) {
             Button { toggleSelection(item) } label: {
                 AnimatedCheckmark(on: selected, accent: state.pal.accent)
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(hoveredCheckbox == item.fsId ? state.pal.hoverBg : Color.clear))
             }
             .buttonStyle(.plain)
+            .onHover { hoveredCheckbox = $0 ? item.fsId : nil }
+            .help("勾选")
 
             Button {
                 if item.isDir { enterDir(item) } else { toggleSelection(item) }
             } label: {
-                HStack(spacing: 13) {
-                    // 原生 Finder 图标：与文件页列表同款（36×36 透明占位框，图标 18pt 居中）。
+                HStack(spacing: 14) {
+                    // 原生 Finder 图标：与文件页列表同款（44×44 透明占位框，图标 22pt 居中）。
                     FileGlyph(entry: FileEntry(fsid: item.fsId, name: item.name,
                                                path: item.path, isDir: item.isDir,
-                                               size: item.size), size: 18)
-                        .frame(width: 36, height: 36)
+                                               size: item.size), size: 22)
+                        .frame(width: 44, height: 44)
                     if item.isDir {
                         Text("\(item.name) ›")
-                            .font(.system(size: 14))
+                            .font(.system(size: 15))
                             .foregroundColor(state.pal.text)
                         Text("文件夹")
-                            .font(.system(size: 12.5))
+                            .font(.system(size: 13))
                             .foregroundColor(state.pal.faint)
                     } else {
                         Text(item.name)
-                            .font(.system(size: 14))
+                            .font(.system(size: 15))
                             .foregroundColor(state.pal.text)
                     }
                     Spacer()
                     if !item.isDir {
                         Text(fmtSize(item.size))
-                            .font(.system(size: 12.5))
+                            .font(.system(size: 13))
                             .foregroundColor(state.pal.faint)
                     }
                 }
             }
             .buttonStyle(.plain)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .contentShape(Rectangle())
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(selected ? state.pal.accentSoft : Color.clear)
@@ -664,39 +768,24 @@ struct TransferView: View {
         }
     }
 
+    /// 一键全选 / 取消全选（文件列表头“共 N 项”旁边的按钮）。
+    private func toggleSelectAll() {
+        if allSelected {
+            state.tSelected.removeAll()
+        } else {
+            for it in state.tItems { state.tSelected.insert(it.fsId) }
+        }
+    }
+
     /// 点文件夹名 = 进下一层（不再等双击）。
     private func enterDir(_ item: ShareItem) {
         guard item.isDir, !busy else { return }
+        dirNavDirection = 1
         state.tSourceDir = item.path
         state.send(.transferList(
             url: urlText,
             pwd: state.tPwd.trimmingCharacters(in: .whitespaces),
             sourceDir: item.path), "正在读取分享内容")
-    }
-
-    // ------------------------------------------------------------------
-    // 转存按钮：一个大按钮（选了就转存选中，没选就转存整包）+ 全选/清空勾选
-    // ------------------------------------------------------------------
-
-    private var transferButtons: some View {
-        HStack(spacing: 12) {
-            Button(transferTitle) { startTransfer() }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(busy || urlText.isEmpty)
-            if !state.tItems.isEmpty {
-                Button("全选") {
-                    for it in state.tItems { state.tSelected.insert(it.fsId) }
-                }
-                .buttonStyle(.bordered)
-                Button("清空勾选") {
-                    state.tSelected.removeAll()
-                }
-                .buttonStyle(.bordered)
-            }
-            Spacer()
-        }
-        .padding(.top, 16)
     }
 
     private func startTransfer() {
@@ -739,7 +828,7 @@ struct TransferView: View {
                         .foregroundColor(state.pal.muted)
                     Spacer()
                 }
-                .padding(.top, 12)
+                .padding(.top, 16)
                 .transition(.opacity)
             case .success(let count):
                 HStack(spacing: 12) {
@@ -751,7 +840,7 @@ struct TransferView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                 }
-                .padding(.top, 12)
+                .padding(.top, 16)
                 .transition(.opacity)
             case .failure:
                 HStack(spacing: 12) {
@@ -763,7 +852,7 @@ struct TransferView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                 }
-                .padding(.top, 12)
+                .padding(.top, 16)
                 .transition(.opacity)
             }
         }
