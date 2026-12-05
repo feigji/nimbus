@@ -4,7 +4,15 @@ import AppKit
 import Combine
 
 // ---------------------------------------------------------------------------
-// 流媒体播放（v0.5.2）：本地中转 + IINA 播放
+// 流媒体播放（v0.5.24）：本地中转 + IINA 播放
+//
+// v0.5.24 真机问题（2026-12-06）：播放只有几百 KB/s，IINA 显示
+// 缓冲 4% / 161KB/s。根因是取数还是 v0.5.2 的老办法——1MB 拆 4 个
+// 256KB 子块逐个 data(for:) 拉，每子块都是一次新请求，服务器每次
+// 都要准备；16 路下每子块平均 25 秒。跟下载 v0.5.18 同款改法：一块
+// 一次 URLSession.bytes(for:) 请求、流式边到边写（256KB 一攒），
+// 15 秒无数据看门狗断流换链；块大小、并发、预取、切片提早给 IINA
+// 都不动。
 //
 // v0.5.2 真机问题（2026-11-30）与改法：
 // 1. 单视频：一次只播一个，开新视频自动关旧的（取代最多 2 个）。
@@ -488,74 +496,109 @@ actor StreamSession {
         defer { claimed.remove(idx); claimedAt[idx] = nil }
         let range = ranges[idx]
         let expected = Int(range.upperBound - range.lowerBound)
-        // 块内再切 256KB 子块逐个拉：每子块到手即写盘（serve 可提前给
-        // IINA），子块 15 秒无响应即超时换链重试，不再等整块 / 300 秒。
-        // 这样取数进度是 256KB 级别推进，不是整块到手才跳一下。
-        let subSize = 256 * 1024
-        var subRanges: [Range<UInt64>] = []
-        var subStart = range.lowerBound
-        while subStart < range.upperBound {
-            let subEnd = min(subStart + UInt64(subSize), range.upperBound)
-            subRanges.append(subStart..<subEnd)
-            subStart = subEnd
-        }
+        // v0.5.24：跟下载（v0.5.18）同款——一块一次请求、流式边到边写。
+        // 旧版 1MB 拆 4 个 256KB 子块逐个 data(for:) 拉：每子块都是一次
+        // 新请求，服务器每次都要准备，实测 16 路下每子块平均 25 秒、
+        // 播放只有 161KB/s。改成一次 URLSession.bytes(for:) 要整块，
+        // 字节流进来攒满 256KB 就写盘（serve 的 256KB 切片照样提前给
+        // IINA，首帧/拖动不变）；15 秒无数据看门狗断流换链重试。
         var lastError: Error?
-        for sub in subRanges {
-            let subExpected = Int(sub.upperBound - sub.lowerBound)
-            var got: Data? = nil
-            for attempt in 0..<3 {
-                if Task.isCancelled { return }
-                if attempt > 0 {
-                    // 先换链（重新调 filemetas）再试：直链过期 403 走这里恢复。
-                    if let fresh = try? await linkFetcher(fsId) { dlink = fresh }
-                }
-                do {
-                    guard let url = URL(string: authenticatedURL(dlink)) else {
-                        throw Fail("下载链接无效")
-                    }
-                    var req = URLRequest(url: url)
-                    req.setValue("bytes=\(sub.lowerBound)-\(sub.upperBound - 1)",
-                                 forHTTPHeaderField: "Range")
-                    // 子块请求无响应超时 15 秒：URLSession 的 request 超时
-                    // 是“无数据到达”的空闲超时，不是整请求总时长；15 秒
-                    // 没字节就断开换链重试，不让一个慢子块钉死 worker 几分钟。
-                    req.timeoutInterval = 15
-                    let (data, resp) = try await session.data(for: req)
-                    guard let http = resp as? HTTPURLResponse else {
-                        throw Fail("播放取数无响应")
-                    }
-                    guard http.statusCode == 206
-                        || (http.statusCode == 200 && ranges.count == 1 && data.count == subExpected)
-                    else {
-                        throw Fail("取数失败（HTTP \(http.statusCode)）")
-                    }
-                    guard data.count == subExpected else {
-                        throw Fail("取数长度不符（收到 \(data.count) 字节，期望 \(subExpected) 字节）")
-                    }
-                    got = data
-                    break
-                } catch is CancellationError {
-                    return
-                } catch {
-                    lastError = error
-                    if Task.isCancelled { return }
-                    continue
-                }
+        var gotChunk = false
+        for attempt in 0..<3 {
+            if Task.isCancelled { return }
+            if attempt > 0 {
+                // 先换链（重新调 filemetas）再试：直链过期 403 走这里恢复。
+                if let fresh = try? await linkFetcher(fsId) { dlink = fresh }
             }
-            guard let data = got else {
-                consecutiveFailures += 1
-                if consecutiveFailures >= Self.maxConsecutiveFailures {
-                    failed = true
-                    failureMessage = errString(lastError ?? Fail("取数失败"))
+            do {
+                guard let url = URL(string: authenticatedURL(dlink)) else {
+                    throw Fail("下载链接无效")
                 }
+                var req = URLRequest(url: url)
+                req.setValue("bytes=\(range.lowerBound)-\(range.upperBound - 1)",
+                             forHTTPHeaderField: "Range")
+                // 请求超时 60 秒是第二道防线（下载同款）；15 秒无数据
+                // 由下面的看门狗断流，不让一个慢块钉死 worker。
+                req.timeoutInterval = 60
+                let (bytes, resp) = try await session.bytes(for: req)
+                guard let http = resp as? HTTPURLResponse else {
+                    throw Fail("播放取数无响应")
+                }
+                guard http.statusCode == 206
+                    || (http.statusCode == 200 && ranges.count == 1)
+                else {
+                    throw Fail("取数失败（HTTP \(http.statusCode)）")
+                }
+                // -- 一个请求内流式取数：字节边到边写，256KB 一攒 --
+                let heartbeat = StreamIdleHeartbeat()
+                let written = try await withThrowingTaskGroup(of: UInt64.self) { group in
+                    group.addTask {
+                        var buffer = [UInt8]()
+                        buffer.reserveCapacity(256 * 1024)
+                        var chunkOffset = 0
+                        var chunkWritten: UInt64 = 0
+                        var sinceHeartbeat: UInt64 = 0
+                        for try await byte in bytes {
+                            try Task.checkCancellation()
+                            buffer.append(byte)
+                            sinceHeartbeat += 1
+                            if sinceHeartbeat >= 64 * 1024 {
+                                heartbeat.mark()
+                                sinceHeartbeat = 0
+                            }
+                            if buffer.count >= 256 * 1024 {
+                                let data = Data(buffer)
+                                await self.flushStreamed(index: idx, chunkOffset: chunkOffset, data: data)
+                                chunkOffset += data.count
+                                chunkWritten += UInt64(data.count)
+                                buffer.removeAll(keepingCapacity: true)
+                                heartbeat.mark()
+                            }
+                        }
+                        // 尾巴：不足 256KB 的剩余字节也写盘。
+                        if !buffer.isEmpty {
+                            let data = Data(buffer)
+                            await self.flushStreamed(index: idx, chunkOffset: chunkOffset, data: data)
+                            chunkWritten += UInt64(data.count)
+                        }
+                        return chunkWritten
+                    }
+                    group.addTask { () -> UInt64 in
+                        // 看门狗：15 秒无数据（无 64KB 心跳、无写盘）即判停滞，
+                        // 抛错后外层换链重试；流完成时随组退出。
+                        while true {
+                            try await Task.sleep(for: .seconds(3))
+                            try Task.checkCancellation()
+                            if Date().timeIntervalSince(heartbeat.last) > 15 {
+                                throw Fail("播放取数 15 秒无数据，换链重试")
+                            }
+                        }
+                    }
+                    let first = try await group.next()
+                    group.cancelAll()
+                    return first ?? 0
+                }
+                // 长度校验：整块必须收满，否则当失败换链重试。
+                guard written == UInt64(expected) else {
+                    throw Fail("取数长度不符（收到 \(written) 字节，期望 \(expected) 字节）")
+                }
+                gotChunk = true
+                break
+            } catch is CancellationError {
                 return
+            } catch {
+                lastError = error
+                if Task.isCancelled { return }
+                continue
             }
-            // 子块到手即写盘：先写到 chunk 文件的对应偏移，serve 的
-            // isCovered 按 partialBytes 判断，后面的 256KB 片不用等整块。
-            writePartialChunk(index: idx, offset: Int(sub.lowerBound - range.lowerBound), data: data)
-            fetchedTotal += UInt64(data.count)
-            speedSamples.append((Date(), fetchedTotal))
-            consecutiveFailures = 0
+        }
+        guard gotChunk else {
+            consecutiveFailures += 1
+            if consecutiveFailures >= Self.maxConsecutiveFailures {
+                failed = true
+                failureMessage = errString(lastError ?? Fail("取数失败"))
+            }
+            return
         }
         // 落盘校验：读回整块长度不对（写盘失败）时绝不能记完成，
         // 否则 serve 读到空块会直接断流；按取数失败走重试/失败计数。
@@ -578,6 +621,16 @@ actor StreamSession {
         if completed.count % 64 == 0 {
             StreamCache.enforceCap(limit: capBytes, except: [fsId])
         }
+    }
+
+    /// 流式写盘回调：读数任务每攒满 256KB 调一次（actor 隔离）——写盘
+    /// 到块内对应偏移 + 记取数总量/速度样本；serve 按 256KB 切片提前
+    /// 给 IINA。重试重取同一块时同偏移覆盖写，幂等，不会写坏。
+    private func flushStreamed(index: Int, chunkOffset: Int, data: Data) {
+        writePartialChunk(index: index, offset: chunkOffset, data: data)
+        fetchedTotal += UInt64(data.count)
+        speedSamples.append((Date(), fetchedTotal))
+        consecutiveFailures = 0
     }
 
     /// 把子块写到 chunk 文件的对应偏移（FileHandle seek + write，不预分配）：
@@ -649,6 +702,23 @@ actor StreamSession {
         guard let token = tokenReader(), !token.isEmpty else { return rawDlink }
         let sep = rawDlink.contains("?") ? "&" : "?"
         return rawDlink + sep + "access_token=" + urlEncode(token)
+    }
+}
+
+/// 15 秒无数据看门狗用的心跳：读数任务每收到 64KB 或每写盘一次就
+/// 打点；看门狗每 3 秒查一次，超过 15 秒没打点即判停滞。TransferEngine
+/// 里同款是 private，流媒体这边自带一个，避免跨文件依赖。
+private final class StreamIdleHeartbeat: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _last = Date()
+
+    var last: Date {
+        lock.lock(); defer { lock.unlock() }
+        return _last
+    }
+
+    func mark() {
+        lock.lock(); _last = Date(); lock.unlock()
     }
 }
 
