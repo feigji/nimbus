@@ -4,7 +4,15 @@ import AppKit
 import Combine
 
 // ---------------------------------------------------------------------------
-// 流媒体播放（v0.5.24）：本地中转 + IINA 播放
+// 流媒体播放（v0.5.25）：本地中转 + IINA 播放
+//
+// v0.5.25 真机问题（2026-12-06）：0.5.24 打开、小拖好了，远跳只有
+// 3–4MB/s（CloudDrive 同文件走 IINA 约 20MB/s）。每次请求服务器都
+// 要准备几秒才开始流，下载 16 路 × 8MB 能到 30–40MB/s，播放 16 路
+// × 1MB 只能到 3–4MB/s。改法：播放分块 1MB → 8MB，跟下载一样大；
+// 预取窗口仍约 64MB（8 块）、往回保留仍 16MB（2 块）。取法不动——
+// 一块一次请求、流式边到边写、256KB 一片提前给 IINA。代价：拖进度
+// 后新位置那块从块开头取起，块前不需要的数据先流过，首帧可能慢一点。
 //
 // v0.5.24 真机问题（2026-12-06）：播放只有几百 KB/s，IINA 显示
 // 缓冲 4% / 161KB/s。根因是取数还是 v0.5.2 的老办法——1MB 拆 4 个
@@ -57,7 +65,7 @@ import Combine
 // - StreamSession（actor）：一次播放的所有状态——分块队列、取数 worker
 //   （并发跟随下载设置）、播放点优先 + 向后预取、直链过期重取、缓存读写。
 // - StreamServer：NWListener 只绑 127.0.0.1；实现 HTTP GET/HEAD +
-//   Range（206/200/416），按 1MB 切片边等边发；数活跃连接供自动停播用。
+//   Range（206/200/416），按 256KB 切片边等边发；数活跃连接供自动停播用。
 // - StreamPlaybackManager（@MainActor）：AppState 持有，全 App 唯一；
 //   管服务起停、会话列表（传输页“正在播放”用）、打开 IINA、自动停播。
 //
@@ -69,8 +77,10 @@ import Combine
 // MARK: - 磁盘缓存（分块文件：每块一个文件，没有整文件预分配）
 
 enum StreamCache {
-    /// 播放分块大小：1MB——拖进度只等 1MB 就能出声画，不用等 4MB 整块。
-    static let chunkSize = 1 * 1024 * 1024
+    /// 播放分块大小：8MB——跟下载分块一样大，每次请求服务器准备的
+    /// 几秒成本摊到 8MB 上，远跳后的取数速度才上得去（v0.5.25；1MB 时
+    /// 只有 3–4MB/s）。256KB 切片照样提前给 IINA，首帧不吃亏。
+    static let chunkSize = 8 * 1024 * 1024
     /// 默认缓存上限 2GB（设置里可改 1/2/4GB）。
     static let maxBytesDefault: UInt64 = 2 * 1024 * 1024 * 1024
 
@@ -293,10 +303,11 @@ actor StreamSession {
     private let linkFetcher: @Sendable (Int64) async throws -> String
     private let tokenReader: @Sendable () -> String?
 
-    /// 播放点向后预取窗口：64 块 × 1MB ≈ 64MB（v0.5.0 是 8 块 × 4MB ≈ 32MB）。
-    static let prefetchChunks = 64
-    /// 播放点往回保留的块数：回拖一点点时直接命中缓存，不用重下。
-    static let keepBehindChunks = 16
+    /// 播放点向后预取窗口：8 块 × 8MB ≈ 64MB（1MB 分块时是 64 块）。
+    static let prefetchChunks = 8
+    /// 播放点往回保留的块数：回拖一点点时直接命中缓存，不用重下；
+    /// 2 块 × 8MB = 16MB，跟 1MB 分块时往回留 16 块一样多。
+    static let keepBehindChunks = 2
     /// 连续取数失败这么多次才判会话失败（中间成功一次即清零，瞬断能恢复）。
     static let maxConsecutiveFailures = 5
     /// 等一块缓存的最长等待（IINA 播到没下好的位置时等一会儿再断）。
@@ -321,8 +332,8 @@ actor StreamSession {
         self.session = session
         self.linkFetcher = linkFetcher
         self.tokenReader = tokenReader
-        // 元数据对不上（旧版 4MB 分块 / 换过文件）即旧缓存作废：分块文件
-        // 只是缓存，直接删了重下；不删的话新 1MB 块会和旧数据混在一起。
+        // 元数据对不上（旧版 1MB 分块 / 换过文件）即旧缓存作废：分块文件
+        // 只是缓存，直接删了重下；不删的话新 8MB 块会和旧数据混在一起。
         if StreamCache.loadMeta(fsId: fsId, totalBytes: totalBytes) == nil {
             StreamCache.delete(fsId: fsId)
         }
@@ -347,7 +358,7 @@ actor StreamSession {
             workers.append(Task { await self.runWorker() })
         }
         // 开头 + 片尾 moov 并行先取：IINA 打开时先探头尾，头尾到手第一帧才快；
-        // 片尾那块只 1MB，不会像旧版那样把缓存文件逻辑大小撑到整片。
+        // 片尾那块只 8MB，不会像旧版那样把缓存文件逻辑大小撑到整片。
         Task { await self.fetchPriority(0) }
         if ranges.count > 1 { Task { await self.fetchPriority(ranges.count - 1) } }
     }
@@ -431,7 +442,7 @@ actor StreamSession {
     }
 
     /// 从缓存读一片（调用方保证已 waitForRange 通过）：
-    /// 1MB 切片最多跨两块，从对应的 chunk 文件里拼出来。
+    /// 256KB 切片最多跨两块，从对应的 chunk 文件里拼出来。
     func readSlice(offset: UInt64, length: Int) -> Data? {
         guard length > 0, offset < totalBytes else { return nil }
         var out = Data()
@@ -616,9 +627,9 @@ actor StreamSession {
         persistState()
         evictFarChunksIfNeeded()
         // 跨文件上限不用每块都扫全盘（块文件多了是 O(n²)）：
-        // 每 64 块查一次，超的那 64MB 以内下次查到就清；启动、
+        // 每 8 块查一次（约 64MB），超的那 64MB 以内下次查到就清；启动、
         // 开播、手动清理时 enforceCap 本来就会再兜底。
-        if completed.count % 64 == 0 {
+        if completed.count % 8 == 0 {
             StreamCache.enforceCap(limit: capBytes, except: [fsId])
         }
     }
@@ -741,7 +752,7 @@ private final class ResumeBox: @unchecked Sendable {
 // MARK: - 本地 HTTP 服务（只绑 127.0.0.1）
 
 /// 只给本机 IINA 用的小服务：NWListener 随机空闲端口；实现 GET/HEAD +
-/// Range（206/200/416）；按 1MB 切片边等边发，内存只留几 MB 缓冲。
+/// Range（206/200/416）；按 256KB 切片边等边发，内存只留几 MB 缓冲。
 /// 连接回调都在内部串行队列上跑；取数/读缓存走 StreamSession actor。
 /// 另数活跃连接：关 IINA 窗口后连接断开，管理器据此自动停播。
 final class StreamServer: @unchecked Sendable {
