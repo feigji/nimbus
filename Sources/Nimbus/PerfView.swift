@@ -39,6 +39,24 @@ struct PerfView: View {
         fmtDuration(state.tick.timeIntervalSince(state.bootTime))
     }
 
+    private var panSouEngine: PanSouEngine { state.panSouEngine }
+
+    /// PanSou 子进程状态（真实状态，非伪造进程数据）：只在搜索页第一次用时
+    /// 启动，闲置约 10 分钟自动停掉；CPU/内存是每 5 秒对真实 PID 的 ps 采样。
+    private var panSouStatus: String {
+        switch panSouEngine.status {
+        case .running: return "运行中"
+        case .starting: return "启动中"
+        case .failed: return "启动失败"
+        case .stopped, .notStarted: return "未启动"
+        }
+    }
+
+    private var panSouUptimeText: String {
+        guard let up = panSouEngine.uptime else { return "—" }
+        return fmtDuration(up)
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -111,8 +129,10 @@ struct PerfView: View {
                     .hoverLift(hoveredStat == 2)
                 }
 
-                // 子进程明细：四个逻辑引擎。bdpan 与传输/上传引擎不常驻独立进程，
+                // 子进程明细：五个逻辑引擎。bdpan 与传输/上传引擎不常驻独立进程，
                 // 其内存/CPU 记在主进程内，不伪造 OS 进程数据；只列真实调用计数与运行状态。
+                // PanSou 是真的独立子进程（只在搜索页第一次用时启动），
+                // 内存/CPU 是对真实 PID 的 ps 采样（每 5 秒），不是编的。
                 VStack(alignment: .leading, spacing: 0) {
                     Text("子进程明细")
                         .font(.system(size: 15, weight: .semibold))
@@ -143,6 +163,14 @@ struct PerfView: View {
                               status: state.busy == nil ? "空闲待命" : "运行中",
                               mem: "—", cpu: "—",
                               calls: "\(state.bdCalls) 次", uptime: "—", pal: state.pal)
+                    EngineRow(name: "PanSou 搜索服务", role: "资源搜索（独立子进程）",
+                              status: panSouStatus,
+                              mem: panSouEngine.isRunning
+                                ? String(format: "%.0f MB", panSouEngine.memMB) : "—",
+                              cpu: panSouEngine.isRunning
+                                ? String(format: "%.1f%%", panSouEngine.cpuPercent) : "—",
+                              calls: "\(panSouEngine.searchCalls) 次搜索",
+                              uptime: panSouUptimeText, pal: state.pal)
                 }
                 .cardStyle(state.pal, padding: 20)
                 .padding(.top, 16)
@@ -151,6 +179,10 @@ struct PerfView: View {
                     KVRow(key: "界面进程内存", value: String(format: "%.0f MB", state.perfMemMB))
                     KVRow(key: "本次运行调用 bdpan 次数", value: "\(state.bdCalls) 次")
                     KVRow(key: "本次运行全盘 API 请求", value: "\(state.apiCalls) 次")
+                    KVRow(key: "PanSou 搜索服务",
+                          value: panSouEngine.isRunning
+                            ? "运行中 · 端口 \(panSouEngine.port ?? 0) · \(panSouEngine.searchCalls) 次搜索"
+                            : panSouStatus)
                     KVRow(key: "传输引擎任务",
                           value: "\(transferActiveCount) 进行中 · \(transferDoneCount) 已完成 · 共 \(engine.tasks.count) 个")
                     KVRow(key: "本次运行已持续", value: uptimeText)

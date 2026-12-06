@@ -79,6 +79,37 @@ enum LocalStore {
         try? FileManager.default.removeItem(at: streamCacheDir())
     }
 
+    /// PanSou 搜索服务目录（v0.5.28）：子进程的工作目录，
+    /// 也是它的缓存根目录（CACHE_PATH 指向下面的 cache/）。
+    static func panSouDir() -> URL {
+        appSupportDir().appendingPathComponent("PanSou", isDirectory: true)
+    }
+
+    /// PanSou 的搜索缓存（CACHE_PATH）：服务端的 bbolt 缓存，
+    /// 慢的来源补进来的结果存在这里，刷新时靠它出更多结果。
+    static func panSouCacheDir() -> URL {
+        panSouDir().appendingPathComponent("cache", isDirectory: true)
+    }
+
+    /// PanSou 子进程的 stdout/stderr 日志（设置里“查看日志”打开这个）。
+    static func panSouLogURL() -> URL {
+        logsDir().appendingPathComponent("pansou.log")
+    }
+
+    /// PanSou 搜索缓存大小（设置页“搜索”一节显示用）。
+    static func panSouCacheSize() -> UInt64 { dirSize(panSouCacheDir()) }
+
+    /// 清除 PanSou 搜索缓存（设置里“清除搜索缓存”）：
+    /// 只删 cache/ 下的内容，不删目录本身；跑着的服务不用停，
+    /// bbolt 下次读不到就重新建。日志不动。
+    static func clearPanSouCache() {
+        let fm = FileManager.default
+        let dir = panSouCacheDir()
+        guard let entries = try? fm.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: nil) else { return }
+        for e in entries { try? fm.removeItem(at: e) }
+    }
+
     /// 确保根目录及各子目录存在（启动与首次写盘前调用）。
     /// 顺带清理 UploadTmp 下残留的 .tmp：启动时不可能有正在进行的上传，
     /// 残留只会是上次崩溃/被杀时没删掉的临时分片文件。
@@ -86,7 +117,7 @@ enum LocalStore {
         let fm = FileManager.default
         for dir in [appSupportDir(), cacheDir(), logsDir(),
                     transferStatesDir(.download), transferStatesDir(.upload),
-                    uploadTmpDir()] {
+                    uploadTmpDir(), panSouDir(), panSouCacheDir()] {
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
         if let entries = try? fm.contentsOfDirectory(

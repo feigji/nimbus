@@ -108,7 +108,38 @@ struct SettingsView: View {
     /// 只在进页时刷，不做每秒轮询（每次都要扫磁盘算大小，没必要）。
     private func refreshSizes() {
         state.dataSize = LocalStore.dataSize()
+        panSouCacheSize = LocalStore.panSouCacheSize()
     }
+
+    /// PanSou 版本显示：tag 直接显示，提交 SHA 只取前 12 位；
+    /// 包里没有 PanSou-VERSION 时显示“未内置”。
+    private var panSouVersionText: String {
+        let v = state.panSouEngine.version
+        if v.isEmpty { return "未内置" }
+        return v.count > 12 ? String(v.prefix(12)) : v
+    }
+
+    /// 清除 PanSou 搜索缓存：只清 PanSou/cache，不动日志与数据目录；
+    /// 跑着的服务不用停。反馈跟“清理缓存与日志”同一套语言：
+    /// 按钮短暂变“✓ 已清除”，数字旁打勾，约 1.2 秒后淡出。
+    private func clearPanSouCache() {
+        LocalStore.clearPanSouCache()
+        panSouCacheSize = LocalStore.panSouCacheSize()
+        panSouCacheCheck = true
+        panSouCacheFlash = true
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            withAnimation(.easeOut(duration: 0.3)) {
+                panSouCacheCheck = false
+                panSouCacheFlash = false
+            }
+        }
+    }
+
+    /// PanSou 搜索缓存大小（设置页“搜索”一节显示用）与清除反馈。
+    @State private var panSouCacheSize: UInt64 = 0
+    @State private var panSouCacheCheck = false
+    @State private var panSouCacheFlash = false
 
     var body: some View {
         ScrollView {
@@ -225,6 +256,48 @@ struct SettingsView: View {
                 .contentShape(Rectangle())
                 .onHover { hoveredCard = $0 ? "cache" : nil }
                 .hoverLift(hoveredCard == "cache" && hoveredRow == nil)
+                .padding(.top, 16)
+
+                // 搜索（v0.5.28）：PanSou 搜索服务——版本、插件数、日志、缓存、代理。
+                // 只有这一节，不做插件开关（本版没有插件选择器）。
+                VStack(spacing: 0) {
+                    settingRow(title: "PanSou 版本", desc: panSouVersionText) {
+                        Text("已启用 \(PanSouEngine.enabledPluginNames.count) 个插件")
+                            .font(.system(size: 13))
+                            .foregroundColor(state.pal.muted)
+                    }
+                    Divider().opacity(0.4)
+                    settingRow(title: "搜索缓存",
+                               desc: "PanSou/cache · 当前 \(fmtSize(panSouCacheSize))",
+                               descCheck: panSouCacheCheck, animateDesc: true) {
+                        HStack(spacing: 10) {
+                            GhostButton(title: "查看日志", glass: true) {
+                                NSWorkspace.shared.open(LocalStore.panSouLogURL())
+                            }
+                            GhostButton(title: panSouCacheFlash ? "✓ 已清除" : "清除搜索缓存", glass: true) {
+                                clearPanSouCache()
+                            }
+                        }
+                    }
+                    Divider().opacity(0.4)
+                    settingRow(title: "搜索代理",
+                               desc: "TG 与部分插件走代理时填；改了下次启动搜索服务时生效") {
+                        TextField("http://127.0.0.1:7890", text: $state.panSouProxy)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 14))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                            .frame(width: 260)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(state.pal.inputBg))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(state.pal.inputStroke, lineWidth: 1))
+                            .onChange(of: state.panSouProxy) { _ in state.saveSettings() }
+                    }
+                }
+                .cardStyle(state.pal, padding: 20)
+                .contentShape(Rectangle())
+                .onHover { hoveredCard = $0 ? "search" : nil }
+                .hoverLift(hoveredCard == "search" && hoveredRow == nil)
                 .padding(.top, 16)
 
                 // 全盘 API 授权：横向长条样式（通栏、收矮、标题+状态+按钮

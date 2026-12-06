@@ -34,8 +34,15 @@ cp "$RES_SRC/bdpan" "$APP/Contents/Resources/bdpan"
 cp "$RES_SRC/scripts/login.sh" "$APP/Contents/Resources/scripts/login.sh"
 cp "$RES_SRC/VERSION" "$APP/Contents/Resources/VERSION"
 cp "$RES_SRC/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+# PanSou 搜索服务（v0.5.28）：CI 里 go build 出来的二进制，
+# 打进 Resources/pansou；版本钉（PanSou/VERSION）也打进 Resources，
+# 设置页读它显示版本。本地跑 assemble.sh 时没有 pansou 二进制
+# 会在这里明确报错——CI 的 build.yml 会先把它编出来。
+test -x "$RES_SRC/pansou" || { echo "找不到 PanSou 二进制 $RES_SRC/pansou（CI 里 go build 产物；本地请先按 build.yml 的 PanSou 步骤编一份）"; exit 1; }
+cp "$RES_SRC/pansou" "$APP/Contents/Resources/pansou"
+cp "$ROOT/PanSou/VERSION" "$APP/Contents/Resources/PanSou-VERSION"
 chmod +x "$APP/Contents/MacOS/Nimbus" "$APP/Contents/Resources/bdpan" \
-         "$APP/Contents/Resources/scripts/login.sh"
+         "$APP/Contents/Resources/pansou" "$APP/Contents/Resources/scripts/login.sh"
 
 echo "==> ad-hoc 签名"
 codesign --force --deep --sign - "$APP"

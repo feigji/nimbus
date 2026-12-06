@@ -4,3 +4,7 @@ build/
 *.zip
 .DS_Store
 dist/
+# PanSou 二进制由 CI 现编（build.yml），不进仓库；本地编好放这里也会被忽略。
+packaging/resources/pansou
+# CI 里 PanSou 源码的临时克隆目录（build.yml 的 Clone 步骤）。
+pansou-src/

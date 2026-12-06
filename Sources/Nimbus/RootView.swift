@@ -79,6 +79,8 @@ struct MainView: View {
                         .transition(.opacity.combined(with: .offset(y: 10)))
                     case .files: FilesView()
                         .transition(.opacity.combined(with: .offset(y: 10)))
+                    case .search: SearchView()
+                        .transition(.opacity.combined(with: .offset(y: 10)))
                     case .tasks: TasksView()
                         .transition(.opacity.combined(with: .offset(y: 10)))
                     case .transfer: TransferView()
@@ -141,13 +143,14 @@ struct SidebarView: View {
             navGroup("概览", items: [(.dash, "首页", "square.grid.2x2.fill", nil)])
             navGroup("功能", items: [
                 (.files, "文件", "folder.fill", nil),
-                (.tasks, "传输", "arrow.up.arrow.down", transferBadge > 0 ? transferBadge : nil),
+                (.search, "资源搜索", "magnifyingglass", nil),
                 (.transfer, "转存", "tray.and.arrow.down.fill", nil),
+                (.tasks, "传输", "arrow.up.arrow.down", transferBadge > 0 ? transferBadge : nil),
                 (.recycle, "回收站", "trash", nil),
             ])
             navGroup("系统", items: [
-                (.settings, "设置", "gearshape.fill", nil),
                 (.perf, "性能", "chart.bar.fill", nil),
+                (.settings, "设置", "gearshape.fill", nil),
                 (.about, "关于", "info.circle", nil),
             ])
 
@@ -271,6 +274,7 @@ struct TopBarView: View {
         case .dash: return "首页"
         case .tasks: return "传输"
         case .transfer: return "转存"
+        case .search: return "资源搜索"
         case .recycle: return "回收站"
         case .settings: return "设置"
         case .perf: return "性能"

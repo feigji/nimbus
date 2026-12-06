@@ -202,6 +202,12 @@ final class AppState: ObservableObject {
     /// 上传引擎（官方上传方式）：与 transferEngine 镜像，全 App 唯一实例。
     /// 待 UploadEngine.swift 落地后联调（见 uploadFiles 的注释）。
     let uploadEngine = UploadEngine()
+    /// PanSou 搜索服务引擎（v0.5.28）：全 App 唯一实例，搜索页 / 性能页共用。
+    /// 只在搜索页第一次用时启动子进程，不开机就跑；闲置约 10 分钟自动停掉。
+    let panSouEngine = PanSouEngine()
+    /// 搜索代理（v0.5.28，设置里“搜索”一节填）：只在 PanSou 子进程启动时
+    /// 进环境变量，改了要下次启动才生效；空着就是不走代理。
+    @Published var panSouProxy: String = ""
     /// 上传设置：单文件同时上传的分片数（1...8，默认 4）。
     /// 分片大小不再手动设，按文件自动定（见 UploadEngine.blockSize，
     /// 照 baidunetgo：<8GB → 4MB、8–32GB → 16MB、≥32GB → 64MB）。
@@ -230,6 +236,12 @@ final class AppState: ObservableObject {
         LocalStore.migrateLegacyData()
         bootLog("process start")
         loadSettings()
+        // 搜索代理同步进 PanSou 引擎（saveSettings 里每次存设置时也会同步一次）。
+        panSouEngine.proxy = panSouProxy
+        // PanSou 引擎的状态变化要能刷新所有订阅 AppState 的视图（搜索页 / 性能页）。
+        panSouEngine.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }.store(in: &cancellables)
         rememberWindowPosition = UserDefaults.standard.object(forKey: "rememberWindowPosition") as? Bool ?? true
         // 传输引擎的任务变化要能刷新所有订阅 AppState 的视图（传输页任务卡等）。
         transferEngine.objectWillChange.sink { [weak self] _ in
@@ -340,6 +352,8 @@ final class AppState: ObservableObject {
         if let c = jnum(jval(v, "downloadChunkSizeMB"))?.intValue, [1, 2, 4, 8].contains(c) {
             downloadChunkSizeMB = c
         }
+        // 搜索代理（v0.5.28 新键；老 settings.json 没有时保持空 = 不走代理）。
+        panSouProxy = jstr(v, "panSouProxy")
         // 转存常用存入位置（v0.5.20 新键，v0.5.21 改成不自带默认值）：
         // 没有这个键就是用户还没建过，存入位置一开始只有“手动选择”；
         // 有但为空数组就是用户全删光了，同样不补默认。
@@ -379,6 +393,7 @@ final class AppState: ObservableObject {
                                 "uploadParallelism": NSNumber(value: uploadParallelism),
                                 "downloadParallelism": NSNumber(value: downloadParallelism),
                                 "downloadChunkSizeMB": NSNumber(value: downloadChunkSizeMB),
+                                "panSouProxy": panSouProxy,
                                 "destPresets": tDestPresets.map {
                                     ["id": $0.id, "name": $0.name, "path": $0.path, "icon": $0.icon]
                                 }]
@@ -387,6 +402,8 @@ final class AppState: ObservableObject {
         try? FileManager.default.createDirectory(
             at: LocalStore.appSupportDir(), withIntermediateDirectories: true)
         try? s.write(to: settingsPath(), atomically: true, encoding: .utf8)
+        // 代理同步进 PanSou 引擎：只在子进程下次启动时生效，跑着的进程不变。
+        panSouEngine.proxy = panSouProxy
     }
 
     func saveRememberWindowPosition() {
@@ -1043,6 +1060,18 @@ final class AppState: ObservableObject {
         tListMsg = ""
         tOutcome = .none
         tDest = ""
+    }
+
+    /// 搜索页“转存”交接（v0.5.28）：把百度链接 + 提取码填进转存页，
+    /// 直接发 transferList（就是 TransferView 自动加载发的那一条），
+    /// 再切到转存页。转存页本身一行不改——它的 onChange(tURL) 去抖
+    /// 和 busy 清掉后重试，会兜住正忙时被丢掉的那一次。
+    func handoffSearchTransfer(url: String, pwd: String) {
+        clearTransferPage()
+        tURL = url
+        tPwd = pwd
+        send(.transferList(url: url, pwd: pwd, sourceDir: ""), "正在读取分享")
+        gotoPage(.transfer)
     }
 
     /// 选中条目（按当前列表顺序）：详情弹窗 / 检查栏用

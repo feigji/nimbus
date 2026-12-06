@@ -36,7 +36,7 @@ struct DestPreset: Codable, Identifiable, Equatable {
 }
 
 enum Page: Equatable {
-    case dash, files, tasks, transfer, recycle, settings, perf, about
+    case dash, files, search, tasks, transfer, recycle, settings, perf, about
 }
 
 enum Screen: Equatable {

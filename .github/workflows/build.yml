@@ -32,6 +32,44 @@ jobs:
           xcodebuild -version
           swift --version
 
+      # PanSou 搜索服务（v0.5.28）：上游只发 Docker 镜像、没有 macOS 二进制，
+      # 只能在 CI 里从源码编。版本钉在仓库根目录 PanSou/VERSION（提交 SHA），
+      # 改那一行 + 重编就是一次 PanSou 升级。go 版本跟 PanSou 的 go.mod
+      # 走（setup-go 的 go-version-file 会读它，HEAD 是 go 1.25）。
+      - name: Clone PanSou at pinned version
+        run: |
+          set -euo pipefail
+          PIN="$(tr -d ' \n\r' < PanSou/VERSION)"
+          echo "PanSou pin: $PIN"
+          git clone https://github.com/fish2018/pansou.git pansou-src
+          cd pansou-src
+          git checkout "$PIN"
+          git rev-parse HEAD
+          grep '^go ' go.mod
+
+      - name: Set up Go (for PanSou)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: pansou-src/go.mod
+
+      - name: Build PanSou
+        run: |
+          set -euo pipefail
+          # 核对：上游 docker-compose 的插件清单必须跟 PanSouEngine.swift 里
+          # 写死的 ENABLED_PLUGINS 一字不差，否则搜索行为跟定下来的清单不一致。
+          COMPOSE_PLUGINS="$(grep -E 'ENABLED_PLUGINS=' pansou-src/docker-compose.yml | sed 's/.*ENABLED_PLUGINS=//' | tr -d ' \r')"
+          ENGINE_PLUGINS="$(grep 'static let enabledPlugins =' Sources/Nimbus/PanSouEngine.swift | sed 's/.*= "\(.*\)"/\1/')"
+          test -n "$COMPOSE_PLUGINS"
+          test "$COMPOSE_PLUGINS" = "$ENGINE_PLUGINS"
+          COUNT="$(echo "$COMPOSE_PLUGINS" | tr ',' '\n' | wc -l | tr -d ' ')"
+          echo "plugin list matches ($COUNT plugins)"
+          cd pansou-src
+          go build -o pansou .
+          file pansou
+          ls -lh pansou
+          cp pansou ../packaging/resources/pansou
+          chmod +x ../packaging/resources/pansou
+
       - name: Build & assemble Nimbus.app
         run: bash packaging/assemble.sh
 
@@ -52,6 +90,10 @@ jobs:
           test -x "$APP/Contents/Resources/bdpan"
           test -f "$APP/Contents/Resources/scripts/login.sh"
           test -f "$APP/Contents/Resources/VERSION"
+          test -x "$APP/Contents/Resources/pansou"
+          test -f "$APP/Contents/Resources/PanSou-VERSION"
+          echo "-- PanSou version pin --"
+          cat "$APP/Contents/Resources/PanSou-VERSION"
           echo "-- icns header --"
           file "$APP/Contents/Resources/AppIcon.icns"
           MAGIC="$(head -c 4 "$APP/Contents/Resources/AppIcon.icns")"
@@ -60,6 +102,32 @@ jobs:
           echo "-- executable --"
           file "$APP/Contents/MacOS/Nimbus"
           codesign --verify --deep --strict "$APP" || true
+
+      # 冒烟：包里那个 pansou 二进制真能跑起来、/api/health 真回 200。
+      # 只验二进制本身，不验 SwiftUI 界面（界面没有无头跑法）。
+      - name: Smoke-test bundled PanSou binary
+        run: |
+          set -euo pipefail
+          BIN="build/Nimbus.app/Contents/Resources/pansou"
+          CACHE="$(mktemp -d)/cache"
+          mkdir -p "$CACHE"
+          PORT=18099 \
+            CACHE_ENABLED=true CACHE_PATH="$CACHE" \
+            CHANNELS=tgsearchers7 \
+            ENABLED_PLUGINS="$(grep -E 'ENABLED_PLUGINS=' pansou-src/docker-compose.yml | sed 's/.*ENABLED_PLUGINS=//' | tr -d ' \r')" \
+            "$BIN" > /tmp/pansou-smoke.log 2>&1 &
+          PID=$!
+          trap 'kill $PID 2>/dev/null || true' EXIT
+          OK=0
+          for i in $(seq 1 60); do
+            if curl -fsS "http://127.0.0.1:$PORT/api/health" 2>/dev/null | grep -q '"status": *"ok"'; then OK=1; break; fi
+            sleep 1
+          done
+          curl -s "http://127.0.0.1:$PORT/api/health" || true
+          echo
+          if [ "$OK" != "1" ]; then echo "PanSou smoke test failed; log:"; cat /tmp/pansou-smoke.log; exit 1; fi
+          echo "PanSou smoke test OK"
+          kill $PID 2>/dev/null || true
 
       - name: Zip app
         run: |

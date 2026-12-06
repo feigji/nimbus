@@ -1,0 +1,440 @@
+import SwiftUI
+import AppKit
+
+/// 资源搜索页（v0.5.28）：PanSou 搜索服务的原生界面。
+/// 布局照演示页：搜索行 → 类型筛选片 → 结果卡片 → 底下状态行。
+/// 状态：空闲 / 启动中 / 搜索中 / 有结果 / 没搜到 / 出错（灰字，绝不用红字）。
+struct SearchView: View {
+    @EnvironmentObject var state: AppState
+
+    /// 网盘类型筛选片：显示名 + 对应的 PanSou 类型（nil = 全部；
+    /// "others" = 下面 listedTypes 之外的所有类型）。纯客户端筛选，不发新请求。
+    private let typeChips: [(label: String, type: String?)] = [
+        ("全部", nil), ("百度", "baidu"), ("阿里云盘", "aliyun"), ("夸克", "quark"),
+        ("天翼", "tianyi"), ("UC", "uc"), ("115", "115"), ("迅雷", "xunlei"),
+        ("123网盘", "123"), ("其他", "others"),
+    ]
+    private let listedTypes: Set<String> = ["baidu", "aliyun", "quark", "tianyi", "uc", "115", "xunlei", "123"]
+    private let exampleKeywords = ["流浪地球2", "周杰伦演唱会", "Python 教程"]
+
+    @State private var keyword = ""
+    @State private var selectedType: String? = nil  // nil = 全部
+    @State private var results: [PanSouSearchResult] = []
+    @State private var isSearching = false
+    @State private var hasSearched = false
+    @State private var errorMessage: String? = nil
+    @State private var visibleCount = 30
+    @State private var deadLinks: Set<String> = []
+    @State private var copiedURL: String? = nil
+    @State private var hoveredChip: String? = nil
+    @State private var searchTask: Task<Void, Never>? = nil
+
+    private var engine: PanSouEngine { state.panSouEngine }
+
+    /// 当前筛选下可见的结果（卡片里一条可见链接都没有的整张藏掉）。
+    private var filteredResults: [PanSouSearchResult] {
+        results.filter { r in r.links.contains { linkVisible($0) } }
+    }
+    private var shownResults: [PanSouSearchResult] {
+        Array(filteredResults.prefix(visibleCount))
+    }
+    private var tgText: String {
+        switch engine.tgReachable {
+        case true: return "正常"
+        case false: return "不可达"
+        case nil: return "未知"
+        }
+    }
+
+    /// 引擎启动失败时的文案（启动失败只在还没搜过时当错误显示；
+    /// 搜过之后进程死了不翻旧结果，下次搜索会自动重拉）。
+    private var engineFailureMessage: String? {
+        if case .failed(let msg) = engine.status { return msg }
+        return nil
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .top, spacing: 12) {
+                    PageTitle(title: "资源搜索")
+                    Spacer()
+                    Button("刷新") { refresh() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(!hasSearched || keyword.trimmingCharacters(in: .whitespaces).isEmpty || isSearching)
+                        .padding(.top, 6)
+                }
+                searchRow
+                    .padding(.top, 16)
+                chipsRow
+                    .padding(.top, 12)
+                resultsArea
+                    .padding(.top, 16)
+                footerLine
+                    .padding(.top, 16)
+            }
+            .padding(EdgeInsets(top: 18, leading: 30, bottom: 32, trailing: 30))
+        }
+        .onAppear {
+            Task { @MainActor in
+                _ = await engine.ensureStarted()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 搜索行 / 筛选片
+    // ------------------------------------------------------------------
+
+    private var searchRow: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 9) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 14))
+                    .foregroundColor(state.pal.muted)
+                TextField("搜电影、剧集、资料、软件…", text: $keyword)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 15))
+                    .onSubmit { doSearch() }
+                if !keyword.isEmpty {
+                    Button { clearAll() } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundColor(state.pal.faint)
+                    }
+                    .buttonStyle(.plain)
+                    .help("清空")
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
+            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(state.pal.inputBg))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(state.pal.inputStroke, lineWidth: 1))
+            Button("搜索") { doSearch() }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(keyword.trimmingCharacters(in: .whitespaces).isEmpty || isSearching)
+        }
+    }
+
+    private var chipsRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(Array(typeChips.enumerated()), id: \.offset) { _, chip in
+                    let on = selectedType == chip.type
+                    let hovered = hoveredChip == chip.label
+                    Button {
+                        selectedType = chip.type
+                        visibleCount = 30
+                    } label: {
+                        Text(chip.label)
+                            .font(.system(size: 13))
+                            .foregroundColor(on ? .white : state.pal.muted)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(on ? state.pal.accent
+                                : (hovered ? state.pal.hoverBg : state.pal.segBg)))
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hoveredChip = $0 ? chip.label : nil }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 结果区：启动中 / 搜索中 / 出错 / 空闲 / 没搜到 / 有结果
+    // ------------------------------------------------------------------
+
+    @ViewBuilder
+    private var resultsArea: some View {
+        if isSearching {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("正在搜索…")
+                        .font(.system(size: 13.5))
+                        .foregroundColor(state.pal.muted)
+                    Text("慢的来源会陆续补进缓存，可点刷新查看")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(state.pal.faint)
+                }
+            }
+            .padding(.vertical, 8)
+        } else if engine.status == .starting {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在启动搜索服务…")
+                    .font(.system(size: 13.5))
+                    .foregroundColor(state.pal.muted)
+            }
+            .padding(.vertical, 8)
+        } else if let err = errorMessage {
+            errorBox(err)
+        } else if !hasSearched {
+            if let msg = engineFailureMessage {
+                errorBox(msg)
+            } else {
+                emptyView
+            }
+        } else if filteredResults.isEmpty {
+            Text("没搜到，换个关键词试试")
+                .font(.system(size: 14))
+                .foregroundColor(state.pal.muted)
+                .frame(maxWidth: .infinity, minHeight: 200)
+        } else {
+            LazyVStack(spacing: 12) {
+                ForEach(shownResults) { result in
+                    resultCard(result)
+                }
+                if filteredResults.count > visibleCount {
+                    Button("显示更多（还剩 \(filteredResults.count - visibleCount) 条）") {
+                        visibleCount = filteredResults.count
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .padding(.top, 4)
+                }
+            }
+        }
+    }
+
+    /// 出错只有一行灰字 + 重试按钮，绝不用红字。没输关键词时重试只拉起服务；
+    /// 输了关键词就重新搜一次。
+    private func errorBox(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(message)
+                .font(.system(size: 13.5))
+                .foregroundColor(state.pal.muted)
+            Button("重试") {
+                if keyword.trimmingCharacters(in: .whitespaces).isEmpty {
+                    Task { @MainActor in _ = await engine.ensureStarted() }
+                } else {
+                    doSearch()
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.vertical, 8)
+    }
+
+    private var emptyView: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 56, weight: .light))
+                .foregroundColor(state.pal.faint)
+            Text("搜点什么")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundColor(state.pal.text)
+            Text("比如一部电影、一本书、一个软件的名字")
+                .font(.system(size: 13))
+                .foregroundColor(state.pal.muted)
+            HStack(spacing: 8) {
+                ForEach(exampleKeywords, id: \.self) { ex in
+                    Button(ex) {
+                        keyword = ex
+                        doSearch()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+            .padding(.top, 6)
+        }
+        .frame(maxWidth: .infinity, minHeight: 320)
+    }
+
+    // ------------------------------------------------------------------
+    // 结果卡片 / 链接行
+    // ------------------------------------------------------------------
+
+    private func resultCard(_ result: PanSouSearchResult) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(result.title)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(state.pal.text)
+                .lineLimit(2)
+            Text(metaLine(result))
+                .font(.system(size: 12.5))
+                .foregroundColor(state.pal.faint)
+                .padding(.top, 4)
+            if !result.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(result.content)
+                    .font(.system(size: 13))
+                    .foregroundColor(state.pal.muted)
+                    .lineLimit(2)
+                    .padding(.top, 6)
+            }
+            Divider().padding(.top, 10)
+            ForEach(result.links.filter { linkVisible($0) }) { link in
+                linkRow(link)
+            }
+        }
+        .cardStyle(state.pal, padding: 16)
+    }
+
+    private func metaLine(_ r: PanSouSearchResult) -> String {
+        let d = fmtPanSouDate(r.datetime)
+        return d.isEmpty ? "来源 \(r.sourceLabel)" : "来源 \(r.sourceLabel) · \(d)"
+    }
+
+    private func linkRow(_ link: PanSouLink) -> some View {
+        let dead = deadLinks.contains(link.url)
+        let copied = copiedURL == link.url
+        return HStack(spacing: 10) {
+            Text(panSouTypeName(link.type))
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(state.pal.accent)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(state.pal.accentSoft))
+            Text(link.url)
+                .font(.system(size: 13))
+                .foregroundColor(state.pal.muted)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if !link.password.isEmpty {
+                Text("提取码：\(link.password)")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(state.pal.faint)
+            }
+            if dead {
+                Text("已失效")
+                    .font(.system(size: 12))
+                    .foregroundColor(state.pal.faint)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(state.pal.segBg))
+            }
+            Spacer()
+            if link.type == "baidu" {
+                Button("转存") {
+                    state.handoffSearchTransfer(url: link.url, pwd: link.password)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(dead)
+            }
+            Button(copied ? "已复制 ✓" : "复制链接") { copyLink(link) }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(dead)
+        }
+        .padding(.top, 10)
+        .opacity(dead ? 0.55 : 1)
+    }
+
+    // ------------------------------------------------------------------
+    // 底下状态行
+    // ------------------------------------------------------------------
+
+    private var footerLine: some View {
+        HStack(spacing: 6) {
+            if engine.pluginCount > 0 {
+                Text("已启用 \(engine.pluginCount) 个插件")
+                Text("·")
+                Text("TG：\(tgText)")
+            } else {
+                Text("搜索服务未启动")
+            }
+            Spacer()
+            if hasSearched {
+                Text("共 \(filteredResults.count) 条结果")
+            }
+        }
+        .font(.system(size: 12.5))
+        .foregroundColor(state.pal.faint)
+    }
+
+    // ------------------------------------------------------------------
+    // 动作
+    // ------------------------------------------------------------------
+
+    private func doSearch(forceRefresh: Bool = false) {
+        let kw = keyword.trimmingCharacters(in: .whitespaces)
+        guard !kw.isEmpty else { return }
+        searchTask?.cancel()
+        errorMessage = nil
+        hasSearched = true
+        isSearching = true
+        searchTask = Task { @MainActor in
+            do {
+                let data = try await engine.search(keyword: kw, forceRefresh: forceRefresh)
+                guard !Task.isCancelled else { return }
+                results = data.results
+                visibleCount = 30
+                deadLinks = []
+                isSearching = false
+                // 链接有效性在后台验，不挡着先看结果；死的变灰标“已失效”。
+                await checkLinks(for: data.results)
+            } catch {
+                guard !Task.isCancelled else { return }
+                isSearching = false
+                results = []
+                errorMessage = (error as? LocalizedError)?.errorDescription ?? "搜索失败，请重试"
+            }
+        }
+    }
+
+    /// 刷新：重新搜一次（refresh=false）。PanSou 服务端收到新请求时，
+    /// 慢的来源会把缓存里补进来的结果带上，所以刷新能看到更多。
+    private func refresh() {
+        guard hasSearched, !keyword.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        doSearch(forceRefresh: false)
+    }
+
+    /// × 清空：关键词和结果一起清回空闲状态。
+    private func clearAll() {
+        searchTask?.cancel()
+        searchTask = nil
+        keyword = ""
+        results = []
+        hasSearched = false
+        isSearching = false
+        errorMessage = nil
+        deadLinks = []
+        visibleCount = 30
+    }
+
+    private func copyLink(_ link: PanSouLink) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(link.url, forType: .string)
+        copiedURL = link.url
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if copiedURL == link.url { copiedURL = nil }
+        }
+    }
+
+    /// 链接有效性在后台验：一次最多 256 条（服务端上限），只把确认死掉的
+    /// （state == "bad"）标出来；验失败就当没验过，不挡结果。
+    private func checkLinks(for results: [PanSouSearchResult]) async {
+        var items: [PanSouCheckItem] = []
+        for r in results {
+            for l in r.links {
+                items.append(PanSouCheckItem(diskType: l.type, url: l.url, password: l.password))
+                if items.count >= 256 { break }
+            }
+            if items.count >= 256 { break }
+        }
+        guard !items.isEmpty else { return }
+        do {
+            let states = try await engine.checkLinks(items)
+            var dead: Set<String> = []
+            for (url, st) in states where st == "bad" { dead.insert(url) }
+            deadLinks = dead
+        } catch {
+            // 验链接失败不挡结果：只当没验过，不标失效。
+        }
+    }
+
+    private func linkVisible(_ link: PanSouLink) -> Bool {
+        guard let t = selectedType else { return true }
+        if t == "others" { return !listedTypes.contains(link.type) }
+        return link.type == t
+    }
+}
