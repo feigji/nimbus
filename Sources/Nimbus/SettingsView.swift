@@ -50,9 +50,6 @@ struct SettingsView: View {
             get: { opts.firstIndex(of: state.downloadParallelism) ?? 1 },
             set: { i in
                 state.downloadParallelism = opts[i]
-                // 流媒体播放也跟着用这组并发（v0.5.1：实测 12 并发最快，
-                // 原来写死 4 并发拖慢了首帧和拖动）。
-                state.streamPlayer.streamParallelism = opts[i]
                 state.saveSettings()
             }
         )
@@ -70,23 +67,6 @@ struct SettingsView: View {
         )
     }
 
-    /// 播放缓存上限（1/2/4 GB，默认 2 GB），SegControl 用下标 Binding；
-    /// 改完同步给播放管理器（新会话按新上限建）和设置文件。
-    private var streamCacheCapSel: Binding<Int> {
-        let opts = [1, 2, 4]
-        return Binding(
-            get: { opts.firstIndex(of: state.streamCacheCapGB) ?? 1 },
-            set: { i in
-                state.streamCacheCapGB = opts[i]
-                state.streamPlayer.cacheCapBytes = UInt64(opts[i]) * 1024 * 1024 * 1024
-                state.saveSettings()
-            }
-        )
-    }
-
-    /// 当前播放缓存大小（设置页“播放缓存”行显示；进页与清理后刷新）。
-    @State private var streamCacheSize: UInt64 = 0
-
     /// 清理反馈（v0.5.6，用户 2026-12-01 从对比页选了“卡片轻 pulse +
     /// 数字自己动”；v0.5.7：pulse 只亮下面独立的缓存卡，不再亮整张
     /// 偏好卡）：v0.5.5 的玻璃胶囊提示整个拿掉，不再弹任何提示，
@@ -95,21 +75,19 @@ struct SettingsView: View {
     /// 旁边打个小勾，约 1.2 秒后淡出。按钮仍短暂显示“✓ 已清除”。
     @State private var cachePulse = false
     @State private var clearPulseGen = 0
-    @State private var streamNumCheck = false
     @State private var logsNumCheck = false
-    @State private var streamClearFlash = false
     @State private var logsClearFlash = false
 
     /// 显示一次清理反馈：缓存卡轻 pulse + 数字淡变 + 数字旁小勾 +
     /// 按钮短暂变“✓ 已清除”。gen 守门：连续点两次时，旧的那次定时
     /// 到了也不能把新的反馈清掉。
-    private func showClearFeedback(button: String) {
+    private func showClearFeedback() {
         clearPulseGen += 1
         let gen = clearPulseGen
         withAnimation(.easeOut(duration: 0.2)) {
             cachePulse = true
-            if button == "stream" { streamNumCheck = true; streamClearFlash = true }
-            else { logsNumCheck = true; logsClearFlash = true }
+            logsNumCheck = true
+            logsClearFlash = true
         }
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 450_000_000)
@@ -120,21 +98,15 @@ struct SettingsView: View {
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             guard gen == clearPulseGen else { return }
             withAnimation(.easeOut(duration: 0.3)) {
-                streamNumCheck = false
                 logsNumCheck = false
-                streamClearFlash = false
                 logsClearFlash = false
             }
         }
     }
 
-    /// 刷新两个数字（播放缓存 + 数据目录）：进设置页时调一次，
-    /// 点清除后也调一次。数据目录总数本来就包含播放缓存
-    /// （Cache + Logs + Transfers + StreamCache），所以清播放缓存
-    /// 会让两个数字一起变小；只在进页时刷，不做每秒轮询
-    /// （每次都要扫磁盘算大小，没必要）。
+    /// 刷新数据目录数字：进设置页时调一次，点清除后也调一次。
+    /// 只在进页时刷，不做每秒轮询（每次都要扫磁盘算大小，没必要）。
     private func refreshSizes() {
-        streamCacheSize = LocalStore.streamCacheSize()
         state.dataSize = LocalStore.dataSize()
     }
 
@@ -181,7 +153,7 @@ struct SettingsView: View {
                         }
                     }
                     Divider().opacity(0.4)
-                    settingRow(title: "下载并发", desc: "默认 4（实测 12 并发 + 8MB 块最快；流媒体播放也用这组并发）") {
+                    settingRow(title: "下载并发", desc: "默认 4（实测 12 并发 + 8MB 块最快）") {
                         SegControl(labels: ["2", "4", "8", "12", "16"], selection: downloadParallelismSel, glass: true)
                     }
                     Divider().opacity(0.4)
@@ -228,22 +200,10 @@ struct SettingsView: View {
                     refreshSizes()
                 }
 
-                // 缓存（v0.5.7，用户 2026-12-01 10:26：缓存那两个单独做
-                // 一个卡片）：播放缓存 + 数据目录两行从偏好卡搬出来自成
-                // 一张卡，清理反馈的轻 pulse 只亮这张卡，显眼、不整页闪。
+                // 数据目录（v0.5.7 曾是“缓存”卡里的两行之一，播放缓存
+                // 那行随 v0.5.26 播放功能一起拿掉，只剩数据目录这一行）：
+                // 清理反馈的轻 pulse 只亮这张卡，显眼、不整页闪。
                 VStack(spacing: 0) {
-                    settingRow(title: "播放缓存",
-                               desc: "当前 \(fmtSize(streamCacheSize))",
-                               descTail: " · 上限 \(state.streamCacheCapGB) GB",
-                               descCheck: streamNumCheck, animateDesc: true) {
-                        HStack(spacing: 10) {
-                            SegControl(labels: ["1 GB", "2 GB", "4 GB"], selection: streamCacheCapSel, glass: true)
-                            GhostButton(title: streamClearFlash ? "✓ 已清除" : "清除", glass: true) {
-                                clearStreamCache()
-                            }
-                        }
-                    }
-                    Divider().opacity(0.4)
                     settingRow(title: "数据目录",
                                desc: "\(LocalStore.appSupportDir().path) · 当前 \(fmtSize(state.dataSize))",
                                descCheck: logsNumCheck, animateDesc: true) {
@@ -371,27 +331,12 @@ struct SettingsView: View {
         }
     }
 
-    /// 清理播放缓存：删 StreamCache/ 下全部缓存文件（正在播的不删，
-    /// 播完重开还能走缓存秒开）。不删 token.txt、不删 settings.json。
-    /// v0.5.3：清之前先记大小，清完立刻刷两个数字并给反馈——
-    /// 哪怕没什么可清，也要明确说出来，不能像死按键。
-    /// v0.5.6：反馈改成卡片轻 pulse + 数字淡变 + 数字旁小勾，
-    /// 不再弹胶囊提示；没什么可清时也一样亮一下、打个勾。
-    private func clearStreamCache() {
-        let playing = Set(state.streamPlayer.playing.map { $0.fsId })
-        StreamCache.clearAll(except: playing)
-        refreshSizes()
-        showClearFeedback(button: "stream")
-    }
-
     /// 清理缓存与日志：清 Cache/ 与 Logs/ 的全部内容，再删已完成任务
     /// 遗留的传输状态文件（进行中 / 已暂停 / 失败任务的状态文件保留，
     /// 断点续传不受影响）。不删 token.txt、不删 settings.json。
-    /// 只清 Cache/ 与 Logs/，不碰播放缓存（StreamCache/）——
-    /// 播放缓存用上面那行的“清除”。v0.5.3：之前这里只刷了数据目录
-    /// 的数字，没刷播放缓存的数字，两个数会各说各话；现在两个都刷，
-    /// 并且一定给反馈。v0.5.6：反馈改成卡片轻 pulse + 数字淡变 +
-    /// 数字旁小勾，不再弹胶囊提示。
+    /// v0.5.3：清完立刻刷数字并给反馈——哪怕没什么可清，也要明确
+    /// 说出来，不能像死按键。v0.5.6：反馈改成卡片轻 pulse + 数字
+    /// 淡变 + 数字旁小勾，不再弹胶囊提示。
     private func clearCacheAndLogs() {
         let keeping = Set(
             state.transferEngine.tasks
@@ -404,7 +349,7 @@ struct SettingsView: View {
         LocalStore.clearCacheAndLogs()
         LocalStore.removeOrphanedTransferStates(keeping: keeping)
         refreshSizes()
-        showClearFeedback(button: "logs")
+        showClearFeedback()
     }
 
     private func pickDownloadDir() {

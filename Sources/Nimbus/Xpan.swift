@@ -67,16 +67,16 @@ enum LocalStore {
             .appendingPathComponent("UploadTmp", isDirectory: true)
     }
 
-    /// 流媒体播放缓存目录：StreamCache/<fs_id>/000123.chunk（每块 1MB，
-    /// 只存已下载的块）+ <fs_id>.json（元数据）。只归 Nimbus 所有，设置页可清。
-    /// v0.5.0 的旧版单文件 <fs_id>.bin 首次遇到即删（见 StreamCache）。
+    /// 旧流媒体播放缓存目录（v0.5.26 播放功能已移除）：只剩首次启动
+    /// 的一次性清理用（removeStreamCacheDir），启动时不再新建它。
     static func streamCacheDir() -> URL {
         appSupportDir().appendingPathComponent("StreamCache", isDirectory: true)
     }
 
-    /// 流媒体播放缓存总大小（StreamCache 下全部文件合计；设置页“播放缓存”显示用）。
-    static func streamCacheSize() -> UInt64 {
-        dirSize(streamCacheDir())
+    /// v0.5.26 一次性清理：删掉旧的播放缓存目录（只是缓存，可达 GB 级）；
+    /// 其他数据目录不动。目录不存在时什么都不做，失败也忽略。
+    static func removeStreamCacheDir() {
+        try? FileManager.default.removeItem(at: streamCacheDir())
     }
 
     /// 确保根目录及各子目录存在（启动与首次写盘前调用）。
@@ -86,7 +86,7 @@ enum LocalStore {
         let fm = FileManager.default
         for dir in [appSupportDir(), cacheDir(), logsDir(),
                     transferStatesDir(.download), transferStatesDir(.upload),
-                    uploadTmpDir(), streamCacheDir()] {
+                    uploadTmpDir()] {
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
         if let entries = try? fm.contentsOfDirectory(
@@ -113,11 +113,10 @@ enum LocalStore {
         appSupportDir().appendingPathComponent("token.txt")
     }
 
-    /// 数据目录总大小：Cache + Logs + Transfers + StreamCache 四项合计（设置页显示用）。
+    /// 数据目录总大小：Cache + Logs + Transfers 三项合计（设置页显示用）。
     static func dataSize() -> UInt64 {
         dirSize(cacheDir()) + dirSize(logsDir())
             + dirSize(appSupportDir().appendingPathComponent("Transfers", isDirectory: true))
-            + dirSize(streamCacheDir())
     }
 
     /// 清理缓存与日志：删 Cache/ 与 Logs/ 下的全部内容，不删目录本身，

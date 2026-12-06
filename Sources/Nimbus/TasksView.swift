@@ -32,59 +32,6 @@ struct TasksView: View {
             VStack(alignment: .leading, spacing: 0) {
                 PageTitle(title: "传输")
 
-                // 正在播放（流媒体一期）：本地中转 + IINA 在播的视频；
-                // 有在播的才出现，播完点“停止”收掉服务（缓存保留，重播秒开）。
-                if !state.streamPlayer.playing.isEmpty {
-                    Text("正在播放")
-                        .font(.system(size: 11))
-                        .tracking(1)
-                        .foregroundColor(state.pal.faint)
-                        .padding(EdgeInsets(top: 2, leading: 2, bottom: 10, trailing: 0))
-                    ForEach(state.streamPlayer.playing) { info in
-                        VStack(alignment: .leading, spacing: 0) {
-                            HStack(spacing: 10) {
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(state.pal.tile)
-                                        .frame(width: 36, height: 36)
-                                    Image(systemName: "play.fill")
-                                        .font(.system(size: 14))
-                                        .foregroundColor(state.pal.accent)
-                                }
-                                Text(info.name)
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundColor(state.pal.text)
-                                    .lineLimit(1)
-                                Spacer()
-                                Text("已缓存 \(fmtSize(info.cachedBytes)) / \(fmtSize(info.totalBytes))")
-                                    .font(.system(size: 12.5))
-                                    .foregroundColor(state.pal.faint)
-                                    .monospacedDigit()
-                                // v0.5.2：显示取数速度（传输页原来没有速度，
-                                // 只能看 IINA 转圈时的速度）。不加进度条——
-                                // 滑动窗口播放，线性进度条没意义（用户定）。
-                                if info.speedBytesPerSec > 0 {
-                                    Text("\(fmtSize(UInt64(info.speedBytesPerSec)))/s")
-                                        .font(.system(size: 12.5))
-                                        .foregroundColor(state.pal.muted)
-                                        .monospacedDigit()
-                                }
-                                SmallButton(title: "停止") {
-                                    state.streamPlayer.stop(id: info.id)
-                                }
-                            }
-                            if info.failed, let msg = info.errorMessage, !msg.isEmpty {
-                                Text(msg)
-                                    .font(.system(size: 12.5))
-                                    .foregroundColor(state.pal.danger)
-                                    .padding(.top, 8)
-                            }
-                        }
-                        .cardStyle(state.pal, padding: 16)
-                        .padding(.bottom, 16)
-                    }
-                }
-
                 Text("进行中")
                     .font(.system(size: 11))
                     .tracking(1)

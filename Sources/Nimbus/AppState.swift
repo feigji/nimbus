@@ -199,8 +199,6 @@ final class AppState: ObservableObject {
     /// 传输引擎（下载）：全 App 唯一实例，文件页 / 传输页 / 性能页共用。
     /// 不走 send() 串行队列，引擎自带 TaskGroup + URLSession。
     let transferEngine = TransferEngine()
-    /// 流媒体播放（本地中转 + IINA）：全 App 唯一实例，文件页 / 传输页共用。
-    let streamPlayer = StreamPlaybackManager()
     /// 上传引擎（官方上传方式）：与 transferEngine 镜像，全 App 唯一实例。
     /// 待 UploadEngine.swift 落地后联调（见 uploadFiles 的注释）。
     let uploadEngine = UploadEngine()
@@ -212,13 +210,6 @@ final class AppState: ObservableObject {
     /// 再多反而慢）、大文件分片 MB（1/2/4/8，默认 4）。
     @Published var downloadParallelism: Int = 4
     @Published var downloadChunkSizeMB: Int = 4
-    /// 播放缓存上限 GB（1/2/4，默认 2）。
-    @Published var streamCacheCapGB: Int = 2
-
-    /// 播放缓存上限（字节）。
-    var streamCacheCapBytes: UInt64 {
-        UInt64(streamCacheCapGB) * 1024 * 1024 * 1024
-    }
     /// 已进入 done 的上传任务 id（上传完成检测用，避免同一任务重复触发首页刷新）。
     private var seenUploadDoneIds: Set<UUID> = []
     private var cancellables = Set<AnyCancellable>()
@@ -244,12 +235,6 @@ final class AppState: ObservableObject {
         transferEngine.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }.store(in: &cancellables)
-        // 流媒体播放状态变化同理转发（传输页“正在播放”区用）。
-        streamPlayer.objectWillChange.sink { [weak self] _ in
-            self?.objectWillChange.send()
-        }.store(in: &cancellables)
-        streamPlayer.cacheCapBytes = streamCacheCapBytes
-        streamPlayer.streamParallelism = downloadParallelism
         // 上传引擎同理：任务变化转发给 AppState，传输页 / 性能页随之刷新。
         uploadEngine.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -278,11 +263,9 @@ final class AppState: ObservableObject {
         hasToken = LocalStore.loadToken() != nil
         fCur = hasToken ? "/" : BDPAN_ZONE
         LocalStore.ensureDataDirs()
-        // 启动时兜底清一次播放缓存：先删旧版 v0.5.0 单文件缓存（.bin，
-        // 只是缓存），再按实际下载字节清超上限的旧缓存文件（正在播的没有，
-        // 启动时不可能有正在播的会话）。
-        StreamCache.deleteLegacyCaches()
-        StreamCache.enforceCap(limit: streamCacheCapBytes, except: [])
+        // v0.5.26：流媒体播放已移除——首次启动删掉旧的播放缓存目录
+        // （StreamCache/，只是缓存，可达 GB 级）；其他数据目录不动。
+        LocalStore.removeStreamCacheDir()
         dataSize = LocalStore.dataSize()
         startPerfSampler()
         if let bd = locateBdpan() {
@@ -354,10 +337,6 @@ final class AppState: ObservableObject {
         if let p = jnum(jval(v, "downloadParallelism"))?.intValue, [2, 4, 8, 12, 16].contains(p) {
             downloadParallelism = p
         }
-        // 播放缓存上限（新键；老 settings.json 没有时保持默认值 2GB）。
-        if let g = jnum(jval(v, "streamCacheCapGB"))?.intValue, [1, 2, 4].contains(g) {
-            streamCacheCapGB = g
-        }
         if let c = jnum(jval(v, "downloadChunkSizeMB"))?.intValue, [1, 2, 4, 8].contains(c) {
             downloadChunkSizeMB = c
         }
@@ -400,7 +379,6 @@ final class AppState: ObservableObject {
                                 "uploadParallelism": NSNumber(value: uploadParallelism),
                                 "downloadParallelism": NSNumber(value: downloadParallelism),
                                 "downloadChunkSizeMB": NSNumber(value: downloadChunkSizeMB),
-                                "streamCacheCapGB": NSNumber(value: streamCacheCapGB),
                                 "destPresets": tDestPresets.map {
                                     ["id": $0.id, "name": $0.name, "path": $0.path, "icon": $0.icon]
                                 }]
@@ -1131,41 +1109,6 @@ final class AppState: ObservableObject {
             }
         }
         promptNext(0)
-    }
-
-    /// 用 IINA 播放选中视频（流媒体一期）：只接单个视频文件；
-    /// 同一文件已在播时直接把原本地地址再交给 IINA；没装 IINA 时提示安装。
-    /// 拿链、起服务、打开播放器都在 streamPlayer 里做，这里只做入口校验。
-    func playInIINA(entry: FileEntry) {
-        guard !entry.isDir,
-              classify(name: entry.name, category: entry.category, isDir: false) == 1 else {
-            fMsg = "请选择一个视频文件。"
-            return
-        }
-        guard let fsId = Int64(entry.fsid), fsId != 0 else {
-            fMsg = "缺少文件 id，无法播放。"
-            return
-        }
-        if streamPlayer.isPlaying(fsId: fsId) {
-            streamPlayer.reopen(fsId: fsId)
-            return
-        }
-        // v0.5.2 单视频：开新视频时旧的在 streamPlayer.play 里自动停掉，
-        // 这里不再拦“播满”。"正在准备播放"不写红字——点后已有加载弹窗，
-        // 真失败时 catch 里的错误提示才写红字。
-        guard streamPlayer.isIINAInstalled else {
-            fMsg = "请先安装 IINA 播放器。"
-            return
-        }
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await self.streamPlayer.play(entry: entry)
-                self.fMsg = ""
-            } catch {
-                self.fMsg = "播放失败：\(errString(error))"
-            }
-        }
     }
 
     /// 空白处右键：上传文件。正式用 NSOpenPanel 选本地文件（多选），
