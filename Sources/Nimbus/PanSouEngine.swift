@@ -113,6 +113,13 @@ final class PanSouEngine: ObservableObject {
         }
         status = .starting
         lastError = ""
+        // v0.5.30 真机反馈：前面两次搜没问题，停一会儿再搜永远报“启动被取消”。
+        // 根因是 stopping 是个单向开关——stop() 把它置 true 后没人清掉，
+        // 这里 retry 循环开头 `if stopping { break }` 又在 attemptStart()
+        // （唯一清它的地方）之前，所以新一轮启动还没开始就直接断了。
+        // 在这里清掉：新一轮启动从干净状态开始；启动过程中 stop() 再来，
+        // 循环里的 stopping 检查照样能把它拦下来。
+        stopping = false
         var ok = false
         for _ in 0..<2 {
             if stopping { break }
@@ -282,6 +289,11 @@ final class PanSouEngine: ObservableObject {
         cpuPercent = 0
         memMB = 0
         startedAt = nil
+        // 停了就别留着上次的插件数 / TG 状态，底下状态行会误报“71 个 · 正常”。
+        // （0.5.29 只在启动失败那几条路清了这里，闲置自动停这条漏了。）
+        pluginCount = 0
+        tgReachable = nil
+        tgReason = ""
         status = .stopped
     }
 
