@@ -259,28 +259,98 @@ struct SearchView: View {
     // ------------------------------------------------------------------
 
     private func resultCard(_ result: PanSouSearchResult) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(result.title)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundColor(state.pal.text)
-                .lineLimit(2)
-            Text(metaLine(result))
-                .font(.system(size: 12.5))
-                .foregroundColor(state.pal.faint)
-                .padding(.top, 4)
-            if !result.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text(result.content)
-                    .font(.system(size: 13))
-                    .foregroundColor(state.pal.muted)
+        // 展开只认百度链接（v0.5.33，演示页同款）：卡片里没有看得见的百度链接
+        // （比如只有夸克）就不给展开箭头；有就展开第一条看得见的百度链接。
+        // 卡片上不显示文件个数——PanSou 的 /api/search 本来就不给这个数，
+        // 个数只能从展开后加载到的列表里数出来，不要为它去调接口。
+        let baiduLink = result.links.first { $0.type == "baidu" && linkVisible($0) }
+        return HStack(alignment: .top, spacing: 4) {
+            if let link = baiduLink {
+                let key = state.searchTreeKey(url: link.url, dir: "")
+                let expanded = state.sTreeExpanded.contains(key)
+                Button {
+                    state.toggleSearchTree(url: link.url, pwd: link.password, dir: "")
+                } label: {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(state.pal.muted)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 2)
+                .help(expanded ? "收起文件列表" : "展开，看里面有什么文件")
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                Text(result.title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(state.pal.text)
                     .lineLimit(2)
-                    .padding(.top, 6)
+                Text(metaLine(result))
+                    .font(.system(size: 12.5))
+                    .foregroundColor(state.pal.faint)
+                    .padding(.top, 4)
+                if !result.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(result.content)
+                        .font(.system(size: 13))
+                        .foregroundColor(state.pal.muted)
+                        .lineLimit(2)
+                        .padding(.top, 6)
+                }
+                Divider().padding(.top, 10)
+                ForEach(result.links.filter { linkVisible($0) }) { link in
+                    linkRow(link)
+                }
+                if let link = baiduLink {
+                    let key = state.searchTreeKey(url: link.url, dir: "")
+                    if state.sTreeExpanded.contains(key) {
+                        searchTreeSection(link: link, key: key)
+                    }
+                }
             }
-            Divider().padding(.top, 10)
-            ForEach(result.links.filter { linkVisible($0) }) { link in
-                linkRow(link)
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .cardStyle(state.pal, padding: 16)
+    }
+
+    /// 卡片里展开的那棵树（v0.5.33）：只做展示、不勾选；点开哪层才去查哪层，
+    /// 查过就缓存；死链点开展示一句灰字“链接已失效。”，绝不用红字。
+    private func searchTreeSection(link: PanSouLink, key: String) -> some View {
+        Group {
+            if state.sTreeLoading.contains(key) {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在读取…")
+                        .font(.system(size: 13))
+                        .foregroundColor(state.pal.muted)
+                }
+                .padding(.top, 10)
+            } else if let err = state.sTreeError[key] {
+                Text(err)
+                    .font(.system(size: 13))
+                    .foregroundColor(state.pal.muted)
+                    .padding(.top, 10)
+            } else if let kids = state.sTreeChildren[key] {
+                if kids.isEmpty {
+                    Text("这个目录是空的。")
+                        .font(.system(size: 13))
+                        .foregroundColor(state.pal.muted)
+                        .padding(.top, 10)
+                } else {
+                    ShareTreeView(
+                        rootItems: kids,
+                        childrenOf: { dir in state.sTreeChildren[state.searchTreeKey(url: link.url, dir: dir)] },
+                        isExpanded: { dir in state.sTreeExpanded.contains(state.searchTreeKey(url: link.url, dir: dir)) },
+                        isLoading: { dir in state.sTreeLoading.contains(state.searchTreeKey(url: link.url, dir: dir)) },
+                        errorText: { dir in state.sTreeError[state.searchTreeKey(url: link.url, dir: dir)] },
+                        checkStateOf: nil,
+                        onToggleExpand: { item in state.toggleSearchTree(url: link.url, pwd: link.password, dir: item.path) },
+                        onToggleCheck: nil
+                    )
+                    .padding(.top, 6)
+                }
+            }
+        }
     }
 
     private func metaLine(_ r: PanSouSearchResult) -> String {
@@ -374,6 +444,7 @@ struct SearchView: View {
                 state.sResults = data.results
                 state.sVisibleCount = 30
                 state.sDeadLinks = []
+                state.clearSearchTree()
                 state.sIsSearching = false
                 // 链接有效性在后台验，不挡着先看结果；死的变灰标“已失效”。
                 await checkLinks(for: data.results)
@@ -381,6 +452,7 @@ struct SearchView: View {
                 guard !Task.isCancelled else { return }
                 state.sIsSearching = false
                 state.sResults = []
+                state.clearSearchTree()
                 if case PanSouError.serviceUnavailable = error, !engine.lastError.isEmpty {
                     // 服务没起来：显示引擎记下的真正原因（启动超时 / 进程秒退 / 端口问题…），
                     // 而不是“搜索服务启动失败”那句通用兜底。
@@ -405,6 +477,7 @@ struct SearchView: View {
         state.sSearchTask = nil
         state.sKeyword = ""
         state.sResults = []
+        state.clearSearchTree()
         state.sHasSearched = false
         state.sIsSearching = false
         state.sErrorMessage = nil

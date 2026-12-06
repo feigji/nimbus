@@ -57,6 +57,14 @@ import SwiftUI
 ///   能选本机路径，存入位置是百度网盘路径，选本机路径存下来转存必失败。
 ///   ③ 转存按钮按演示页改成一个通栏大按钮：“开始转存（N 项，共 X GB）”，
 ///   没选显示“开始转存（整包）”，高 52pt、通栏；原来右下角那个小按钮拿掉。
+/// - v0.5.33（搜索页展开树那版一起定）：选文件不再是点文件夹名进目录、
+///   再点“返回上级”，改成原地展开的树——文件夹前面一个小三角，点开在原地
+///   展开子项、再点收起；勾选是三态：勾文件夹就是把里面全勾上、只勾一部分
+///   文件夹显示半勾（一横杠）、里面全勾完文件夹自动全勾上，转存只按最上层
+///   勾住的几项算（子项不重复传）；全选还在列表头“共 N 项”旁边，只勾根目录
+///   那几项。子目录点开才去查一次、查过就缓存；根目录还是粘贴链接后自动加载。
+///   落法没变：勾什么就直接落在目的地里带着自己的名字，文件夹里面的结构
+///   原样保留、上层文件夹不重建，什么都不勾还是整包。
 /// - 文件图标与文件页同一套 FileGlyph（苹果原生 Finder 图标），按钮全部用
 ///   苹果原生样式（.borderedProminent / .bordered / .plain），不用
 ///   Theme.swift 的手绘按钮壳；展开、结果行都有淡入淡出，不生硬。
@@ -70,32 +78,22 @@ struct TransferView: View {
     /// 新建 / 编辑常用位置的卡片是否展开（v0.5.23）：卡片在管理面板里原地
     /// 展开，不再是弹窗；草稿在 AppState.presetEditor，点保存才写回。
     @State private var showPresetEditor = false
-    /// 上一次自动加载过的链接：避免同一条链接反复触发；清空链接后重置。
-    @State private var lastAutoLoadedURL = ""
     /// 待执行的自动加载（防抖 0.6 秒）：边打字边触发会反复重载。
     @State private var pendingAutoLoad: DispatchWorkItem?
     /// 悬停在哪个存入位置行上（行 id = 路径；手动选择是 "manual"）：
     /// 行要有看得见的悬停反馈，点下去才知道点到了（v0.5.20 的行没有任何
     /// 悬停反馈，看着像点不动）。
     @State private var hoveredDestRow: String? = nil
-    /// 文件列表当前展示的目录（v0.5.22）：目录切换的动画挂在这里——新列表
-    /// 回来后才 withAnimation 改 displayedDir，列表容器按它 .id() 换掉，
-    /// 滑入/滑出才有地方挂。直接拿 tSourceDir 当 id 会在点进文件夹的瞬间
-    /// （新列表还没回来）就把旧列表换掉，动画和加载态都乱掉。
-    @State private var displayedDir = ""
-    /// 目录切换方向：进子目录 +1（新列表从右滑入），回上级 -1（从左滑入）。
-    @State private var dirNavDirection = 1
-    /// 悬停在哪个文件行的勾选框上（fsId）：勾选框要有看得见的悬停反馈，
-    /// 点下去才知道点到了（v0.5.21 存入位置行同款修法）。
-    @State private var hoveredCheckbox: String? = nil
 
     private var busy: Bool { state.busy != nil }
     private var urlText: String { state.tURL.trimmingCharacters(in: .whitespaces) }
     private var hasSelection: Bool { !state.tSelected.isEmpty }
 
-    /// 已选文件总大小（只计当前列表里被勾选的项，文件夹大小为 0）。
+    /// 已选文件总大小（只计已勾选的项，文件夹大小为 0）：勾住的项可能在
+    /// 子目录里，不只在根目录那一层，所以整棵已加载的树都要算进去。
     private var selectedSize: UInt64 {
-        state.tItems.filter { state.tSelected.contains($0.fsId) }
+        let all = state.tItems + state.tTreeChildren.values.flatMap { $0 }
+        return all.filter { state.tSelected.contains($0.fsId) }
             .reduce(0) { $0 + $1.size }
     }
 
@@ -130,15 +128,6 @@ struct TransferView: View {
     /// "正在转存…" 不算，避免转存时表头误转）。
     private var listLoading: Bool { state.busy == "正在读取分享内容" }
 
-    /// 当前列表是不是全选了（全选按钮的文案与动作都由它派生）。
-    private var allSelected: Bool {
-        !state.tItems.isEmpty && state.tItems.allSatisfy { state.tSelected.contains($0.fsId) }
-    }
-
-    /// 一键全选 / 取消全选（v0.5.22）：放在文件列表头“共 N 项”旁边，
-    /// 点一下全选、再点一下取消全选。底下那排“全选 / 清空勾选”删掉了，
-    /// 清页面只用链接框右边的 ×。
-
     /// 选一个存入位置：唯一入口，点按只改 tDest 这一个值，
     /// 选中态（勾号、高亮）全由 tDest 派生，不另存一份选中状态。
     private func selectDestination(_ path: String) {
@@ -171,7 +160,6 @@ struct TransferView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         stepLabel(number: "②", title: "选择文件")
                             .padding(.top, 24)
-                        breadcrumbRow
                         fileTree
                     }
                     .transition(.opacity)
@@ -198,15 +186,6 @@ struct TransferView: View {
             .animation(.easeInOut(duration: 0.3), value: shareLoaded)
             .onChange(of: state.tURL) { _ in scheduleAutoLoad() }
             .onChange(of: busy) { _ in if !busy { tryAutoLoad() } }
-            // 目录切换的动画触发点：新列表的 id 回来后才改 displayedDir，
-            // 列表容器按它换掉、带方向滑过去；项数一样时（2 项进 2 项）
-            // count 不变，挂在 count 上的动画根本不触发，这就是之前
-            // “打开文件夹没有一点动画”的原因。
-            .onChange(of: state.tItems.map(\.id)) { _ in
-                withAnimation(.easeInOut(duration: 0.3)) {
-                    displayedDir = state.tSourceDir
-                }
-            }
         }
     }
 
@@ -265,7 +244,7 @@ struct TransferView: View {
     private func scheduleAutoLoad() {
         pendingAutoLoad?.cancel()
         if state.tURL.isEmpty {
-            lastAutoLoadedURL = ""
+            state.tLastAutoLoadedURL = ""
             return
         }
         let work = DispatchWorkItem { self.tryAutoLoad() }
@@ -278,17 +257,14 @@ struct TransferView: View {
     private func tryAutoLoad() {
         guard !busy else { return }
         guard !urlText.isEmpty, let parsed = parseShareLink(state.tURL) else { return }
-        guard parsed.url != lastAutoLoadedURL else { return }
-        lastAutoLoadedURL = parsed.url
+        guard parsed.url != state.tLastAutoLoadedURL else { return }
+        state.tLastAutoLoadedURL = parsed.url
         if let pwd = parsed.pwd { state.tPwd = pwd }
         if state.tURL != parsed.url { state.tURL = parsed.url }
-        state.tSourceDir = ""
         state.tOutcome = .none
         state.tListMsg = ""
-        state.send(.transferList(
-            url: parsed.url,
-            pwd: state.tPwd.trimmingCharacters(in: .whitespaces),
-            sourceDir: ""), "正在读取分享内容")
+        state.requestShareList(dest: .transfer(dir: ""), url: parsed.url,
+                               pwd: state.tPwd.trimmingCharacters(in: .whitespaces), dir: "")
     }
 
     /// 从粘贴的文本里抠出分享链接和提取码：链接是第一个 pan.baidu.com 的
@@ -686,41 +662,11 @@ struct TransferView: View {
     // 面包屑：只在子目录里出现
     // ------------------------------------------------------------------
 
-    private var breadcrumbRow: some View {
-        Group {
-            if !state.tSourceDir.isEmpty {
-                HStack(spacing: 10) {
-                    Button("‹ 返回上级") { goParent() }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    Text("当前目录：\(state.tSourceDir)")
-                        .font(.system(size: 13.5))
-                        .foregroundColor(state.pal.muted)
-                }
-                .padding(.top, 16)
-            }
-        }
-    }
-
-    private func goParent() {
-        guard !busy else { return }
-        dirNavDirection = -1
-        let parent: String
-        if let idx = state.tSourceDir.lastIndex(of: "/"),
-           idx != state.tSourceDir.startIndex {
-            parent = String(state.tSourceDir[..<idx])
-        } else {
-            parent = ""
-        }
-        state.tSourceDir = parent
-        state.send(.transferList(
-            url: urlText,
-            pwd: state.tPwd.trimmingCharacters(in: .whitespaces),
-            sourceDir: parent), "正在读取分享内容")
-    }
-
     // ------------------------------------------------------------------
-    // 文件树：识别出链接后从下面滑出来；行依次淡入
+    // 文件树（v0.5.33）：识别出链接后从下面滑出来；文件夹前面一个小三角，
+    // 点开在原地展开子项、再点收起，不再是点文件夹名进目录、再点“返回上级”
+    // （面包屑和进目录的动画都拿掉了）。行是搜索页那棵树的同一套
+    // ShareTreeView，只多了三态勾选框。
     // ------------------------------------------------------------------
 
     private var fileTree: some View {
@@ -729,9 +675,12 @@ struct TransferView: View {
                 VStack(spacing: 0) {
                     HStack(spacing: 10) {
                         Text("共 \(state.tItems.count) 项")
-                        // 一键全选（v0.5.22）：点一下全选、再点一下取消全选。
-                        // 之前在页面底下那排按钮里，跟演示页对不上，拿掉了。
-                        Button(allSelected ? "取消全选" : "全选") { toggleSelectAll() }
+                        // 一键全选（v0.5.22）：点一下全选、再点一下取消全选，
+                        // 只勾根目录那几项；之前在页面底下那排按钮里，跟演示页
+                        // 对不上，拿掉了。
+                        Button(state.transferAllRootSelected ? "取消全选" : "全选") {
+                            state.toggleTransferSelectAll()
+                        }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                         Spacer()
@@ -749,22 +698,23 @@ struct TransferView: View {
                     .padding(.horizontal, 18)
                     .padding(.vertical, 14)
                     Divider()
-                    ForEach(Array(state.tItems.enumerated()), id: \.element.id) { idx, item in
-                        fileRow(item)
-                            .transition(.opacity.combined(with: .offset(y: 7)))
-                            .animation(.easeOut(duration: 0.3).delay(Double(idx) * 0.025),
-                                       value: state.tItems.count)
-                    }
+                    ShareTreeView(
+                        rootItems: state.tItems,
+                        childrenOf: { dir in state.tTreeChildren[dir] },
+                        isExpanded: { dir in state.tTreeExpanded.contains(dir) },
+                        isLoading: { dir in state.tTreeLoading.contains(dir) },
+                        errorText: { dir in state.tTreeError[dir] },
+                        checkStateOf: { item in state.transferCheckState(item) },
+                        onToggleExpand: { item in
+                            state.toggleTransferDir(url: urlText,
+                                pwd: state.tPwd.trimmingCharacters(in: .whitespaces),
+                                dir: item.path)
+                        },
+                        onToggleCheck: { item in state.toggleTransferSelection(item) }
+                    )
                 }
-                // 目录切换的动画就挂在这里（v0.5.22）：容器按 displayedDir 换
-                // id，进子目录从右滑入、回上级从左滑入；加载时旧列表微淡、
-                // 不突然消失也不突然一换。
-                .id("tree-\(displayedDir)")
-                .transition(.asymmetric(
-                    insertion: .move(edge: dirNavDirection > 0 ? .trailing : .leading)
-                        .combined(with: .opacity),
-                    removal: .move(edge: dirNavDirection > 0 ? .leading : .trailing)
-                        .combined(with: .opacity)))
+                // 根目录加载时旧列表微淡、不突然消失也不突然一换（v0.5.22 的做法
+                // 还在）；子目录加载只在那一行下面转小圈，不整棵树变淡。
                 .opacity(listLoading ? 0.55 : 1)
                 .animation(.easeInOut(duration: 0.2), value: listLoading)
                 .cardStyle(state.pal, padding: 18)
@@ -778,99 +728,6 @@ struct TransferView: View {
                     .transition(.opacity)
             }
         }
-        .animation(.easeInOut(duration: 0.3), value: displayedDir)
-    }
-
-    /// 一行（v0.5.22 勾选框修法，与 v0.5.21 存入位置行同款）：勾选框单独
-    /// 成 Button、30×30 点按区 + 自己带 .contentShape，悬停有反馈；
-    /// 文件名按钮自己也带 .contentShape；行外层的 .contentShape 拿掉——
-    /// 它替整行重划命中区，是点按被隔壁按钮吃掉的头号嫌疑。点按路径：
-    /// Button → toggleSelection → tSelected（@Published）→ 行选中态
-    /// + 表头计数，中间没有别的守卫会拦（busy 时进目录才拦，勾选不拦）。
-    private func fileRow(_ item: ShareItem) -> some View {
-        let selected = state.tSelected.contains(item.fsId)
-        return HStack(spacing: 14) {
-            Button { toggleSelection(item) } label: {
-                AnimatedCheckmark(on: selected, accent: state.pal.accent)
-                    .frame(width: 30, height: 30)
-                    .contentShape(Rectangle())
-                    .background(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(hoveredCheckbox == item.fsId ? state.pal.hoverBg : Color.clear))
-            }
-            .buttonStyle(.plain)
-            .onHover { hoveredCheckbox = $0 ? item.fsId : nil }
-            .help("勾选")
-
-            Button {
-                if item.isDir { enterDir(item) } else { toggleSelection(item) }
-            } label: {
-                HStack(spacing: 14) {
-                    // 原生 Finder 图标：与文件页列表同款（44×44 透明占位框，图标 22pt 居中）。
-                    FileGlyph(entry: FileEntry(fsid: item.fsId, name: item.name,
-                                               path: item.path, isDir: item.isDir,
-                                               size: item.size), size: 22)
-                        .frame(width: 44, height: 44)
-                    if item.isDir {
-                        Text("\(item.name) ›")
-                            .font(.system(size: 15))
-                            .foregroundColor(state.pal.text)
-                        Text("文件夹")
-                            .font(.system(size: 13))
-                            .foregroundColor(state.pal.faint)
-                    } else {
-                        Text(item.name)
-                            .font(.system(size: 15))
-                            .foregroundColor(state.pal.text)
-                    }
-                    Spacer()
-                    if !item.isDir {
-                        Text(fmtSize(item.size))
-                            .font(.system(size: 13))
-                            .foregroundColor(state.pal.faint)
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-            .contentShape(Rectangle())
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(selected ? state.pal.accentSoft : Color.clear)
-        )
-    }
-
-    /// 切换一行的勾选。只认当前列表里的 fsId：列表换了之后，
-    /// 旧的点按不能再往新列表的 tSelected 里插旧 fsId。
-    private func toggleSelection(_ item: ShareItem) {
-        guard state.tItems.contains(where: { $0.fsId == item.fsId }) else { return }
-        if state.tSelected.contains(item.fsId) {
-            state.tSelected.remove(item.fsId)
-        } else {
-            state.tSelected.insert(item.fsId)
-        }
-    }
-
-    /// 一键全选 / 取消全选（文件列表头“共 N 项”旁边的按钮）。
-    private func toggleSelectAll() {
-        if allSelected {
-            state.tSelected.removeAll()
-        } else {
-            for it in state.tItems { state.tSelected.insert(it.fsId) }
-        }
-    }
-
-    /// 点文件夹名 = 进下一层（不再等双击）。
-    private func enterDir(_ item: ShareItem) {
-        guard item.isDir, !busy else { return }
-        dirNavDirection = 1
-        state.tSourceDir = item.path
-        state.send(.transferList(
-            url: urlText,
-            pwd: state.tPwd.trimmingCharacters(in: .whitespaces),
-            sourceDir: item.path), "正在读取分享内容")
     }
 
     private func startTransfer() {
@@ -879,18 +736,15 @@ struct TransferView: View {
         let pwd = state.tPwd.trimmingCharacters(in: .whitespaces)
         state.tOutcome = .transferring
         if hasSelection {
+            // tSelected 里只剩最上层勾住的项（AppState 三态归一保证的），
+            // 名字在整棵已加载的树里按 fsId 找；子项不重复传。
             let fsids = Array(state.tSelected)
-            let names = state.tItems
-                .filter { state.tSelected.contains($0.fsId) }
-                .map { $0.name }
+            let names = state.topLevelSelectedNames()
             state.send(.transferGo(url: url, pwd: pwd, fsids: fsids,
                                    names: names, dest: state.tDest), "正在转存…")
         } else {
-            // 整包：根目录时把名字带上；子目录里不带名字（doTransfer 自己
-            // 列分享根目录的名字，照旧——转的是整包，不是当前子目录）。
-            let names: [String] = state.tSourceDir.isEmpty
-                ? state.tItems.map { $0.name }
-                : []
+            // 整包：根目录那几项的名字（doTransfer 自己也会列，没带上也不怕）。
+            let names: [String] = state.tItems.map { $0.name }
             state.send(.transferGo(url: url, pwd: pwd, fsids: nil,
                                    names: names, dest: state.tDest), "正在转存…")
         }
@@ -949,40 +803,47 @@ struct TransferView: View {
     private func clearPage() {
         pendingAutoLoad?.cancel()
         pendingAutoLoad = nil
-        lastAutoLoadedURL = ""
         showPresetEditor = false
         state.clearTransferPage()
     }
 }
 
 /// 勾选框：勾号用 trim 描边画出（v7：stroke-dashoffset 23→0，.2s，延迟 .03s）
-/// + scale .55→1（.18s）
+/// + scale .55→1（.18s）；半勾（v0.5.33 三态）是同一只框里的一横杠。
 struct AnimatedCheckmark: View {
-    var on: Bool
+    var state: CheckState
     var accent: Color
     @State private var progress: CGFloat = 0
+
+    private var filled: Bool { state != .unchecked }
 
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(on ? accent : Color.clear)
+                .fill(filled ? accent : Color.clear)
                 .frame(width: 20, height: 20)
                 .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(on ? accent : Color.white.opacity(0.3), lineWidth: 1.5))
-            CheckmarkShape()
-                .trim(from: 0, to: progress)
-                .stroke(Color.white, style: StrokeStyle(lineWidth: 2.6, lineCap: .round,
-                                                        lineJoin: .round))
-                .frame(width: 12, height: 12)
-                .scaleEffect(on ? 1 : 0.55)
-        }
-        .onAppear { progress = on ? 1 : 0 }
-        .onChange(of: on) { v in
-            withAnimation(.easeOut(duration: 0.2).delay(0.03)) {
-                progress = v ? 1 : 0
+                    .strokeBorder(filled ? accent : Color.white.opacity(0.3), lineWidth: 1.5))
+            if state == .half {
+                RoundedRectangle(cornerRadius: 1.3, style: .continuous)
+                    .fill(Color.white)
+                    .frame(width: 11, height: 2.6)
+            } else {
+                CheckmarkShape()
+                    .trim(from: 0, to: progress)
+                    .stroke(Color.white, style: StrokeStyle(lineWidth: 2.6, lineCap: .round,
+                                                            lineJoin: .round))
+                    .frame(width: 12, height: 12)
+                    .scaleEffect(state == .checked ? 1 : 0.55)
             }
         }
-        .animation(.easeOut(duration: 0.18), value: on)
+        .onAppear { progress = state == .checked ? 1 : 0 }
+        .onChange(of: state) { v in
+            withAnimation(.easeOut(duration: 0.2).delay(0.03)) {
+                progress = v == .checked ? 1 : 0
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: state)
     }
 }
 

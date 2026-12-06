@@ -23,6 +23,11 @@ struct ShareItem: Identifiable {
     var id: String { fsId.isEmpty ? name : fsId }
 }
 
+/// 三态勾选的一格状态（v0.5.33 转存树）：全勾 / 半勾（一横杠，里面只勾了一部分）/ 不勾。
+enum CheckState: Equatable {
+    case unchecked, half, checked
+}
+
 /// 转存存入位置的常用预设（v0.5.20）：名字 + 文件夹路径 + SF Symbol 图标名，
 /// 存在 settings.json 的 destPresets 里；默认音乐、视频两个。
 struct DestPreset: Codable, Identifiable, Equatable {

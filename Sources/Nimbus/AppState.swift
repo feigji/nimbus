@@ -10,6 +10,13 @@ enum TransferOutcome: Equatable {
     case none, transferring, success(count: Int), failure
 }
 
+/// 一次 transferList 发往哪里（v0.5.33）：搜索树某节点，还是转存树某目录
+/// （"" = 转存页根目录）。结果里不带发往哪里的信息，AppState 靠它分流。
+enum ShareListDest: Equatable {
+    case search(key: String)
+    case transfer(dir: String)
+}
+
 let NOTICE_SUMMARY = """
 安全须知（摘要）
 1. 本应用通过百度官方工具 bdpan 操作你的百度网盘，授权后仅能访问网盘中「我的应用数据 / bdpan」文件夹。
@@ -50,6 +57,12 @@ final class AppState: ObservableObject {
     @Published var busy: String? = nil
     private var engine: Engine?
     private let engineQueue = DispatchQueue(label: "nimbus.engine", qos: .userInitiated)
+    /// 正在等结果的那次 transferList 发往哪里（v0.5.33）。send 一次只跑
+    /// 一个任务（busy 门控），handle 在主线程同步消费、用完即清，不会串到
+    /// 别的请求上；为 nil 时走转存页根目录的老路（tItems）。
+    private var pendingListDest: ShareListDest?
+    /// 点展开时正忙、先排队的分享列表请求；handle() 尾巴上 busy 空了就发下一个。
+    private var queuedListReqs: [(dest: ShareListDest, url: String, pwd: String, dir: String)] = []
     let bootTime = Date()
     private var checkingGeneration = 0
 
@@ -144,9 +157,19 @@ final class AppState: ObservableObject {
     // 转存页
     @Published var tURL = ""
     @Published var tPwd = ""
-    @Published var tSourceDir = ""
     @Published var tItems: [ShareItem] = []
     @Published var tSelected: Set<String> = []
+    /// 转存树（v0.5.33）：根目录仍是 tItems；子目录按需加载、缓存在这里，
+    /// key = 分享内目录 path（"" = 根目录）。展开、加载中、加载失败都在这里，
+    /// 切到别的页面再回来、树的状态不丢（跟搜索页 v0.5.32 那套规矩一样）。
+    @Published var tTreeChildren: [String: [ShareItem]] = [:]
+    @Published var tTreeExpanded: Set<String> = []
+    @Published var tTreeLoading: Set<String> = []
+    @Published var tTreeError: [String: String] = [:]
+    /// 上一次自动加载过的链接：避免同一条链接反复触发（原来在
+    /// TransferView 的 @State，v0.5.33 挪到这里——交接也要写它，
+    /// 不然交接后转存页的防抖认不出这条链接已经加载过、会重复发一次）。
+    var tLastAutoLoadedURL = ""
     /// 转存结果行（v0.5.20）：成功只一行“已存入 N 个文件”+ OK，失败只一行
     /// “转存失败”+ Clear，都由用户点按清空整页；转存中显示“正在转存…”。
     /// 没有任务卡、没有进度条、没有历史。失败一律中性灰，绝不用红字。
@@ -178,6 +201,15 @@ final class AppState: ObservableObject {
     @Published var sVisibleCount = 30
     @Published var sDeadLinks: Set<String> = []
     @Published var sSearchTask: Task<Void, Never>? = nil
+    /// 搜索页展开树（v0.5.33）：只做展示、不勾选。key = 链接 URL + "\n" +
+    /// 分享内目录 path；children 是已加载到的子项（缓存，收起再展开不重查），
+    /// loading 是正在加载的目录，error 是加载失败的文案（死链是“链接已失效。”，
+    /// 灰字），expanded 是已展开的目录。卡片上不显示文件个数——PanSou 的
+    /// /api/search 本来就不给这个数，个数只能从展开后加载到的列表里数出来。
+    @Published var sTreeChildren: [String: [ShareItem]] = [:]
+    @Published var sTreeLoading: Set<String> = []
+    @Published var sTreeError: [String: String] = [:]
+    @Published var sTreeExpanded: Set<String> = []
 
     // 回收站
     @Published var rItems: [FileEntry] = []
@@ -636,28 +668,36 @@ final class AppState: ObservableObject {
                 tokenMsg = "退出登录失败：\(e)"
             }
         case .transferList(let r):
-            // 新链接一加载，旧的转存结果行就清掉（成功/失败的 OK/Clear 行不留着）。
-            tOutcome = .none
-            switch r {
-            case .success(let v):
-                tItems = []
-                tSelected = []
-                if let items = jarr(jval(v, "items")) {
-                    for it in items {
-                        tItems.append(ShareItem(
-                            fsId: jstr(it, "fs_id"),
-                            name: jstr(it, "name"),
-                            isDir: jbool(jval(it, "is_dir")),
-                            size: ju64(jval(it, "size")),
-                            path: jstr(it, "path")
-                        ))
+            // 发往哪里看 pendingListDest（v0.5.33）：搜索树节点 / 转存树子目录
+            // 的结果写进各自的缓存，不碰转存页的 tItems；为 nil 才是根目录老路。
+            if let dest = pendingListDest {
+                pendingListDest = nil
+                switch dest {
+                case .search(let key):
+                    sTreeLoading.remove(key)
+                    switch r {
+                    case .success(let v):
+                        sTreeChildren[key] = parseShareItems(v)
+                        sTreeError.removeValue(forKey: key)
+                    case .failure(let e):
+                        sTreeError[key] = isDeadShareLink(e) ? "链接已失效。" : "浏览失败，请检查链接和提取码后重试。"
+                    }
+                case .transfer(let dir):
+                    tTreeLoading.remove(dir)
+                    if dir.isEmpty {
+                        applyTransferRoot(r)
+                    } else {
+                        switch r {
+                        case .success(let v):
+                            tTreeChildren[dir] = parseShareItems(v)
+                            tTreeError.removeValue(forKey: dir)
+                        case .failure(let e):
+                            tTreeError[dir] = isDeadShareLink(e) ? "链接已失效。" : "浏览失败，请检查链接和提取码后重试。"
+                        }
                     }
                 }
-                tListMsg = tItems.isEmpty ? "这个目录是空的。" : ""
-            case .failure(let e):
-                tItems = []
-                tSelected = []
-                tListMsg = isDeadShareLink(e) ? "链接已失效。" : "浏览失败，请检查链接和提取码后重试。"
+            } else {
+                applyTransferRoot(r)
             }
         case .transferGo(let r):
             switch r {
@@ -668,7 +708,7 @@ final class AppState: ObservableObject {
                 tPwd = ""
                 tItems = []
                 tSelected = []
-                tSourceDir = ""
+                clearTransferTree()
                 tListMsg = ""
                 tOutcome = .success(count: count)
                 fLoaded = false
@@ -859,6 +899,9 @@ final class AppState: ObservableObject {
             fFwd = []
             refreshFiles()
         }
+        // 尾巴：不管刚才处理的是哪个任务，busy 空了就把排队的分享列表
+        // 请求发下一个（点展开时正忙排的队，都在这里消化掉）。
+        flushListQueue()
     }
 
     private func applyList(_ target: ListTarget, _ items: [FileEntry]) {
@@ -1070,10 +1113,63 @@ final class AppState: ObservableObject {
         tPwd = ""
         tItems = []
         tSelected = []
-        tSourceDir = ""
+        clearTransferTree()
         tListMsg = ""
         tOutcome = .none
         tDest = ""
+        tLastAutoLoadedURL = ""
+    }
+
+    /// 转存树子目录的缓存全清（新链接进来、转存成功后，旧的子目录列表都作废）。
+    func clearTransferTree() {
+        tTreeChildren = [:]
+        tTreeExpanded = []
+        tTreeLoading = []
+        tTreeError = [:]
+    }
+
+    /// 搜索页展开树全清（新一次搜索回来、旧的结果没了，旧的树也作废）。
+    func clearSearchTree() {
+        sTreeChildren = [:]
+        sTreeLoading = []
+        sTreeError = [:]
+        sTreeExpanded = []
+    }
+
+    /// 分享列表 JSON 里的 items → [ShareItem]（搜索树 / 转存树共用）。
+    private func parseShareItems(_ v: Any) -> [ShareItem] {
+        var items: [ShareItem] = []
+        if let arr = jarr(jval(v, "items")) {
+            for it in arr {
+                items.append(ShareItem(
+                    fsId: jstr(it, "fs_id"),
+                    name: jstr(it, "name"),
+                    isDir: jbool(jval(it, "is_dir")),
+                    size: ju64(jval(it, "size")),
+                    path: jstr(it, "path")
+                ))
+            }
+        }
+        return items
+    }
+
+    /// 转存页根目录那次 transferList 的老路（v0.5.32 原样）：新链接一加载，
+    /// 旧的转存结果行就清掉（成功/失败的 OK/Clear 行不留着）；子目录缓存
+    /// 也一起清掉——新分享的子目录跟旧的不是一回事。
+    private func applyTransferRoot(_ r: Result<Any, String>) {
+        tOutcome = .none
+        switch r {
+        case .success(let v):
+            tItems = parseShareItems(v)
+            tSelected = []
+            clearTransferTree()
+            tListMsg = tItems.isEmpty ? "这个目录是空的。" : ""
+        case .failure(let e):
+            tItems = []
+            tSelected = []
+            clearTransferTree()
+            tListMsg = isDeadShareLink(e) ? "链接已失效。" : "浏览失败，请检查链接和提取码后重试。"
+        }
     }
 
     /// 分享链接是不是已经没了：bdpan 报 errno=13000（分享记录不存在，
@@ -1086,14 +1182,229 @@ final class AppState: ObservableObject {
 
     /// 搜索页“转存”交接（v0.5.28）：把百度链接 + 提取码填进转存页，
     /// 直接发 transferList（就是 TransferView 自动加载发的那一条），
-    /// 再切到转存页。转存页本身一行不改——它的 onChange(tURL) 去抖
-    /// 和 busy 清掉后重试，会兜住正忙时被丢掉的那一次。
+    /// 再切到转存页。正忙就先排队、handle 尾巴上发，不再靠转存页的
+    /// onChange(busy) 重试兜底。
     func handoffSearchTransfer(url: String, pwd: String) {
         clearTransferPage()
         tURL = url
         tPwd = pwd
-        send(.transferList(url: url, pwd: pwd, sourceDir: ""), "正在读取分享")
+        tLastAutoLoadedURL = url
+        requestShareList(dest: .transfer(dir: ""), url: url, pwd: pwd, dir: "")
         gotoPage(.transfer)
+    }
+
+    // ------------------------------------------------------------------
+    // 分享列表：搜索树 + 转存树共用 transferList（v0.5.33）
+    // ------------------------------------------------------------------
+
+    /// 搜索树节点的缓存 key：链接 URL + 分享内目录 path。
+    func searchTreeKey(url: String, dir: String) -> String { url + "\n" + dir }
+
+    /// 发一次 transferList（搜索树节点或转存树目录）。正忙就先排队，
+    /// handle() 尾巴上 busy 空了发下一个；同一目标已在排队或正在等结果
+    /// 就不重复发。busy 文案按发往哪里分三档：根目录那档转存页表头认
+    /// （"正在读取分享内容" 时转小圈），子目录和搜索树只在节点行下
+    /// 显示“正在读取…”、不牵动转存页表头。
+    func requestShareList(dest: ShareListDest, url: String, pwd: String, dir: String) {
+        if pendingListDest == dest || queuedListReqs.contains(where: { $0.dest == dest }) { return }
+        if busy == nil {
+            pendingListDest = dest
+            send(.transferList(url: url, pwd: pwd, sourceDir: dir), listBusyLabel(for: dest))
+        } else {
+            queuedListReqs.append((dest: dest, url: url, pwd: pwd, dir: dir))
+        }
+    }
+
+    private func listBusyLabel(for dest: ShareListDest) -> String {
+        switch dest {
+        case .search: return "正在读取分享"
+        case .transfer(let dir): return dir.isEmpty ? "正在读取分享内容" : "正在读取分享目录"
+        }
+    }
+
+    /// 排队的分享列表请求发下一个（handle() 尾巴上调，busy 空了才发）。
+    private func flushListQueue() {
+        guard busy == nil, let req = queuedListReqs.first else { return }
+        queuedListReqs.removeFirst()
+        pendingListDest = req.dest
+        send(.transferList(url: req.url, pwd: req.pwd, sourceDir: req.dir), listBusyLabel(for: req.dest))
+    }
+
+    /// 搜索树点开 / 收起一层：第一次点开才发一次 transferList 查那层，
+    /// 查过就记住、收起再展开不重查；正忙就先排队。
+    func toggleSearchTree(url: String, pwd: String, dir: String) {
+        let key = searchTreeKey(url: url, dir: dir)
+        if sTreeExpanded.contains(key) { sTreeExpanded.remove(key); return }
+        sTreeExpanded.insert(key)
+        if sTreeChildren[key] != nil || sTreeError[key] != nil || sTreeLoading.contains(key) { return }
+        sTreeLoading.insert(key)
+        requestShareList(dest: .search(key: key), url: url, pwd: pwd, dir: dir)
+    }
+
+    /// 转存树点开 / 收起一层子目录：根目录（""）由自动加载 / 交接负责，
+    /// 这里只管子目录；第一次点开才发一次 transferList，查过就缓存。
+    func toggleTransferDir(url: String, pwd: String, dir: String) {
+        guard !dir.isEmpty else { return }
+        if tTreeExpanded.contains(dir) { tTreeExpanded.remove(dir); return }
+        tTreeExpanded.insert(dir)
+        if tTreeChildren[dir] != nil || tTreeError[dir] != nil || tTreeLoading.contains(dir) { return }
+        tTreeLoading.insert(dir)
+        requestShareList(dest: .transfer(dir: dir), url: url, pwd: pwd, dir: dir)
+    }
+
+    // ------------------------------------------------------------------
+    // 转存树三态勾选（v0.5.33）：tSelected 里永远只留最上层勾住的项
+    // ------------------------------------------------------------------
+
+    /// 分享内目录的父目录（path 是 bdpan 回来的分享内路径，根目录 "" 没有父目录）。
+    func parentDir(of path: String) -> String {
+        guard let idx = path.lastIndex(of: "/"), idx != path.startIndex else { return "" }
+        return String(path[..<idx])
+    }
+
+    /// 转存树里某目录的已加载子项（"" = 根目录 tItems）。
+    func transferChildren(of dir: String) -> [ShareItem] {
+        dir.isEmpty ? tItems : (tTreeChildren[dir] ?? [])
+    }
+
+    /// 在已加载的转存树里找 path 对应的那一项（根目录 "" 没有对应项）。
+    func transferNode(for path: String) -> ShareItem? {
+        if path.isEmpty { return nil }
+        if let it = tItems.first(where: { $0.path == path }) { return it }
+        for kids in tTreeChildren.values {
+            if let it = kids.first(where: { $0.path == path }) { return it }
+        }
+        return nil
+    }
+
+    /// 某目录下面已加载的全部子孙（递归；只认已加载的——没展开过的目录
+    /// 下面没有已加载项，勾文件夹时它们本来就被文件夹 fsId 盖住了）。
+    private func allLoadedDescendants(of dir: String) -> [ShareItem] {
+        var out: [ShareItem] = []
+        var stack = [dir]
+        while let d = stack.popLast() {
+            for kid in transferChildren(of: d) {
+                out.append(kid)
+                if kid.isDir { stack.append(kid.path) }
+            }
+        }
+        return out
+    }
+
+    /// 盖住 item 的最近祖先文件夹（它的 fsId 在 tSelected 里）：有它在，
+    /// item 这一整枝在界面上都是全勾。没有返回 nil。
+    func coveringAncestor(of item: ShareItem) -> ShareItem? {
+        var dir = parentDir(of: item.path)
+        while !dir.isEmpty {
+            if let folder = transferNode(for: dir), tSelected.contains(folder.fsId) { return folder }
+            dir = parentDir(of: dir)
+        }
+        return nil
+    }
+
+    /// 某一行的三态：自己或任一祖先被勾住就是全勾；文件夹里已加载子项
+    /// 全勾就是全勾、只勾一部分就是半勾、一个没勾就是不勾。
+    func transferCheckState(_ item: ShareItem) -> CheckState {
+        if tSelected.contains(item.fsId) { return .checked }
+        if coveringAncestor(of: item) != nil { return .checked }
+        guard item.isDir else { return .unchecked }
+        let kids = transferChildren(of: item.path)
+        if kids.isEmpty { return .unchecked }
+        let states = kids.map { transferCheckState($0) }
+        if states.allSatisfy({ $0 == .checked }) { return .checked }
+        if states.contains(where: { $0 != .unchecked }) { return .half }
+        return .unchecked
+    }
+
+    /// 切换一行的勾选：
+    /// - 勾文件夹：插文件夹 fsId、清掉下面已加载子项的 fsId，再往上归一；
+    /// - 取消文件夹：清文件夹 fsId + 下面已加载子项的 fsId；
+    /// - 勾文件：插自己，再往上归一（某层子项全勾了就改勾这一层）；
+    /// - 取消文件：清自己；如果它是被祖先盖住的，拆开祖先那一整勾
+    ///   （祖先取消，路径上每层的其他子项逐个勾上，自己不勾）。
+    func toggleTransferSelection(_ item: ShareItem) {
+        if tSelected.contains(item.fsId) {
+            tSelected.remove(item.fsId)
+            if item.isDir {
+                for kid in allLoadedDescendants(of: item.path) { tSelected.remove(kid.fsId) }
+            }
+            return
+        }
+        if coveringAncestor(of: item) != nil {
+            splitCoveringAncestor(of: item)
+            return
+        }
+        tSelected.insert(item.fsId)
+        if item.isDir {
+            for kid in allLoadedDescendants(of: item.path) { tSelected.remove(kid.fsId) }
+        }
+        normalizeAncestors(of: item.path)
+    }
+
+    /// 把盖住 item 的最近祖先那一整勾拆开：祖先取消，路径上每一层的
+    /// 其他子项逐个勾上，item 自己不勾（子树也不勾）。
+    private func splitCoveringAncestor(of item: ShareItem) {
+        guard let ancestor = coveringAncestor(of: item) else { return }
+        var path: [ShareItem] = []
+        var cur: ShareItem? = item
+        while let c = cur, c.path != ancestor.path {
+            path.insert(c, at: 0)
+            cur = transferNode(for: parentDir(of: c.path))
+        }
+        tSelected.remove(ancestor.fsId)
+        var parentPath = ancestor.path
+        for node in path {
+            for sib in transferChildren(of: parentPath) where sib.path != node.path {
+                tSelected.insert(sib.fsId)
+            }
+            parentPath = node.path
+        }
+    }
+
+    /// 往上归一：某层已加载子项全勾了，就把子项 fsId 清掉、改勾这一层；
+    /// 只勾一部分就不动；到根目录为止。
+    private func normalizeAncestors(of path: String) {
+        var dir = parentDir(of: path)
+        while !dir.isEmpty {
+            guard let folder = transferNode(for: dir) else { break }
+            if tSelected.contains(folder.fsId) { break }
+            let kids = transferChildren(of: dir)
+            if kids.isEmpty { break }
+            guard kids.allSatisfy({ tSelected.contains($0.fsId) }) else { break }
+            for k in kids { tSelected.remove(k.fsId) }
+            tSelected.insert(folder.fsId)
+            dir = parentDir(of: dir)
+        }
+    }
+
+    /// 根目录是不是全选了（一键全选的文案与动作都由它派生）。
+    var transferAllRootSelected: Bool {
+        !tItems.isEmpty && tItems.allSatisfy { tSelected.contains($0.fsId) }
+    }
+
+    /// 一键全选 / 取消全选（文件列表头“共 N 项”旁边）：全选只勾根目录那几项，
+    /// 下面已加载的子项就被盖住、不用再留着；取消全选清掉全部勾选。
+    func toggleTransferSelectAll() {
+        guard !tItems.isEmpty else { return }
+        if transferAllRootSelected {
+            tSelected.removeAll()
+        } else {
+            for it in tItems { tSelected.insert(it.fsId) }
+            for kids in tTreeChildren.values {
+                for k in kids { tSelected.remove(k.fsId) }
+            }
+        }
+    }
+
+    /// 转存时要传的名字：tSelected 里的 fsId 在已加载树里对应的名字
+    /// （最上层勾住的那几项；找不到的跳过——正常走不到）。
+    func topLevelSelectedNames() -> [String] {
+        var names: [String] = []
+        let all = tItems + tTreeChildren.values.flatMap { $0 }
+        for fsid in tSelected {
+            if let it = all.first(where: { $0.fsId == fsid }) { names.append(it.name) }
+        }
+        return names
     }
 
     /// 选中条目（按当前列表顺序）：详情弹窗 / 检查栏用
