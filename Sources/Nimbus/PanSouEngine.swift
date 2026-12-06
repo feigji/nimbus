@@ -93,12 +93,22 @@ final class PanSouEngine: ObservableObject {
         if case .starting = status {
             // 已有一次启动在跑：等它出结果（最多等 35 秒），不等无限期；
             // 取消时直接返回 false，不留挂起的 continuation。
+            // 注意：每条返回 false 的路都必须先把 lastError 写成真原因——
+            // v0.5.28 真机反馈：搜“周杰伦演唱会”时这里超时返回 false，
+            // lastError 还是空的，搜索页只剩一句通用“搜索服务启动失败”。
             let deadline = Date().addingTimeInterval(35)
             while case .starting = status {
-                if Date() >= deadline { return false }
+                if Date() >= deadline {
+                    lastError = "搜索服务启动超时，请重试"
+                    return false
+                }
                 do { try await Task.sleep(nanoseconds: 200_000_000) }
-                catch { return false }
+                catch {
+                    lastError = "搜索服务启动被取消，请重试"
+                    return false
+                }
             }
+            if !isRunning, lastError.isEmpty { lastError = "搜索服务未启动，请重试" }
             return isRunning
         }
         status = .starting
@@ -109,13 +119,22 @@ final class PanSouEngine: ObservableObject {
             if await attemptStart() { ok = true; break }
         }
         if stopping {
+            if lastError.isEmpty { lastError = "搜索服务启动被取消，请重试" }
             status = .stopped
+            // 停了就别留着上次的插件数 / TG 状态，底下状态行会误报“71 个 · 正常”。
+            pluginCount = 0
+            tgReachable = nil
+            tgReason = ""
         } else if ok {
             status = .running
         } else {
             if lastError.isEmpty { lastError = "搜索服务启动失败，请重试" }
             status = .failed(lastError)
             client = nil
+            // 启动失败也一样：别留着上次成功时的插件数 / TG 状态。
+            pluginCount = 0
+            tgReachable = nil
+            tgReason = ""
         }
         return ok
     }
@@ -186,6 +205,7 @@ final class PanSouEngine: ObservableObject {
             proc.terminate()
             try? handle.close()
             killAfterDelay(pid: proc.processIdentifier)
+            lastError = "搜索服务启动被取消，请重试"
             return false
         }
         process = proc
@@ -220,6 +240,9 @@ final class PanSouEngine: ObservableObject {
     }
 
     /// 子进程意外退出（非主动停）：状态记失败，下次搜索时自动重拉。
+    /// 插件数 / TG 状态一起清掉——服务已经没了，底下状态行再写
+    /// “71 个 · 正常”就是过期的假话（v0.5.28 真机反馈：搜失败了，
+    /// 底下还写着“已启用 71 个插件 · TG：正常”）。
     private func handleUnexpectedExit() {
         process = nil
         try? logHandle?.close()
@@ -230,6 +253,9 @@ final class PanSouEngine: ObservableObject {
         cpuPercent = 0
         memMB = 0
         startedAt = nil
+        pluginCount = 0
+        tgReachable = nil
+        tgReason = ""
         usageTimer?.invalidate()
         usageTimer = nil
         lastError = "搜索服务意外退出，下次搜索时会自动重启"

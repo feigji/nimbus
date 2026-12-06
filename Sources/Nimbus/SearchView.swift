@@ -54,27 +54,32 @@ struct SearchView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .top, spacing: 12) {
-                    PageTitle(title: "资源搜索")
-                    Spacer()
-                    Button("刷新") { refresh() }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(!hasSearched || keyword.trimmingCharacters(in: .whitespaces).isEmpty || isSearching)
-                        .padding(.top, 6)
+        // 状态行钉在页面底部（v0.5.29）：之前它在 ScrollView 里跟在结果区后面，
+        // 没结果时就飘在页面中间；现在滚动区只放上面三块，状态行固定在底下。
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .top, spacing: 12) {
+                        PageTitle(title: "资源搜索")
+                        Spacer()
+                        Button("刷新") { refresh() }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(!hasSearched || keyword.trimmingCharacters(in: .whitespaces).isEmpty || isSearching)
+                            .padding(.top, 6)
+                    }
+                    searchRow
+                        .padding(.top, 16)
+                    chipsRow
+                        .padding(.top, 12)
+                    resultsArea
+                        .padding(.top, 16)
                 }
-                searchRow
-                    .padding(.top, 16)
-                chipsRow
-                    .padding(.top, 12)
-                resultsArea
-                    .padding(.top, 16)
-                footerLine
-                    .padding(.top, 16)
+                .padding(EdgeInsets(top: 18, leading: 30, bottom: 32, trailing: 30))
             }
-            .padding(EdgeInsets(top: 18, leading: 30, bottom: 32, trailing: 30))
+            footerLine
+                .padding(.horizontal, 30)
+                .padding(.vertical, 12)
         }
         .onAppear {
             Task { @MainActor in
@@ -201,22 +206,29 @@ struct SearchView: View {
         }
     }
 
-    /// 出错只有一行灰字 + 重试按钮，绝不用红字。没输关键词时重试只拉起服务；
-    /// 输了关键词就重新搜一次。
+    /// 出错只有一行灰字 + 重试 / 查看日志，绝不用红字。没输关键词时重试只拉起服务；
+    /// 输了关键词就重新搜一次。查看日志打开 Logs/pansou.log（跟设置里那个按钮一样）。
     private func errorBox(_ message: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(message)
                 .font(.system(size: 13.5))
                 .foregroundColor(state.pal.muted)
-            Button("重试") {
-                if keyword.trimmingCharacters(in: .whitespaces).isEmpty {
-                    Task { @MainActor in _ = await engine.ensureStarted() }
-                } else {
-                    doSearch()
+            HStack(spacing: 8) {
+                Button("重试") {
+                    if keyword.trimmingCharacters(in: .whitespaces).isEmpty {
+                        Task { @MainActor in _ = await engine.ensureStarted() }
+                    } else {
+                        doSearch()
+                    }
                 }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                Button("查看日志") {
+                    NSWorkspace.shared.open(LocalStore.panSouLogURL())
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
         }
         .padding(.vertical, 8)
     }
@@ -374,7 +386,13 @@ struct SearchView: View {
                 guard !Task.isCancelled else { return }
                 isSearching = false
                 results = []
-                errorMessage = (error as? LocalizedError)?.errorDescription ?? "搜索失败，请重试"
+                if case PanSouError.serviceUnavailable = error, !engine.lastError.isEmpty {
+                    // 服务没起来：显示引擎记下的真正原因（启动超时 / 进程秒退 / 端口问题…），
+                    // 而不是“搜索服务启动失败”那句通用兜底。
+                    errorMessage = engine.lastError
+                } else {
+                    errorMessage = (error as? LocalizedError)?.errorDescription ?? "搜索失败，请重试"
+                }
             }
         }
     }
