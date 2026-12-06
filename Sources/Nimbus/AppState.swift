@@ -165,6 +165,20 @@ final class AppState: ObservableObject {
     /// 在点保存时写回 tDestPresets。卡片开合是 TransferView 的本地状态。
     @Published var presetEditor = PresetEditorState()
 
+    // 搜索页（v0.5.32）：搜索页的状态存在这里而不是 SearchView 的 @State，
+    // 跟转存页（tURL/tItems）一个规矩——切到别的页面再回来，关键词、
+    // 结果、筛选、报错都还在，不会清空。搜一半切走再回来也一样：进行中
+    // 的那次搜索由 sSearchTask 接着跑完、结果写回来，不会重搜一次。
+    @Published var sKeyword = ""
+    @Published var sSelectedType: String? = nil // nil = 全部
+    @Published var sResults: [PanSouSearchResult] = []
+    @Published var sIsSearching = false
+    @Published var sHasSearched = false
+    @Published var sErrorMessage: String? = nil
+    @Published var sVisibleCount = 30
+    @Published var sDeadLinks: Set<String> = []
+    @Published var sSearchTask: Task<Void, Never>? = nil
+
     // 回收站
     @Published var rItems: [FileEntry] = []
     @Published var rLoaded = false

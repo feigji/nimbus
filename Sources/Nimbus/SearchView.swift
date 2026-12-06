@@ -17,26 +17,21 @@ struct SearchView: View {
     private let listedTypes: Set<String> = ["baidu", "aliyun", "quark", "tianyi", "uc", "115", "xunlei", "123"]
     private let exampleKeywords = ["流浪地球2", "周杰伦演唱会", "Python 教程"]
 
-    @State private var keyword = ""
-    @State private var selectedType: String? = nil  // nil = 全部
-    @State private var results: [PanSouSearchResult] = []
-    @State private var isSearching = false
-    @State private var hasSearched = false
-    @State private var errorMessage: String? = nil
-    @State private var visibleCount = 30
-    @State private var deadLinks: Set<String> = []
+    /// 搜索页的状态存在 AppState 里（sKeyword、sResults……），不在这儿的
+    /// @State——切到别的页面再回来，视图重建也不会丢；进行中的搜索也一样，
+    /// 任务句柄存在 AppState 里，回来结果能写回。只留两个真正瞬时的界面
+    /// 状态：复制按钮的“已复制 ✓”反馈、筛选片的悬停。
     @State private var copiedURL: String? = nil
     @State private var hoveredChip: String? = nil
-    @State private var searchTask: Task<Void, Never>? = nil
 
     private var engine: PanSouEngine { state.panSouEngine }
 
     /// 当前筛选下可见的结果（卡片里一条可见链接都没有的整张藏掉）。
     private var filteredResults: [PanSouSearchResult] {
-        results.filter { r in r.links.contains { linkVisible($0) } }
+        state.sResults.filter { r in r.links.contains { linkVisible($0) } }
     }
     private var shownResults: [PanSouSearchResult] {
-        Array(filteredResults.prefix(visibleCount))
+        Array(filteredResults.prefix(state.sVisibleCount))
     }
     private var tgText: String {
         switch engine.tgReachable {
@@ -60,12 +55,12 @@ struct SearchView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .top, spacing: 12) {
-                        PageTitle(title: "资源搜索")
+                        PageTitle(title: "搜索")
                         Spacer()
                         Button("刷新") { refresh() }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
-                            .disabled(!hasSearched || keyword.trimmingCharacters(in: .whitespaces).isEmpty || isSearching)
+                            .disabled(!state.sHasSearched || state.sKeyword.trimmingCharacters(in: .whitespaces).isEmpty || state.sIsSearching)
                             .padding(.top, 6)
                     }
                     searchRow
@@ -98,11 +93,11 @@ struct SearchView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 14))
                     .foregroundColor(state.pal.muted)
-                TextField("搜电影、剧集、资料、软件…", text: $keyword)
+                TextField("搜电影、剧集、资料、软件…", text: $state.sKeyword)
                     .textFieldStyle(.plain)
                     .font(.system(size: 15))
                     .onSubmit { doSearch() }
-                if !keyword.isEmpty {
+                if !state.sKeyword.isEmpty {
                     Button { clearAll() } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 16))
@@ -120,7 +115,7 @@ struct SearchView: View {
             Button("搜索") { doSearch() }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
-                .disabled(keyword.trimmingCharacters(in: .whitespaces).isEmpty || isSearching)
+                .disabled(state.sKeyword.trimmingCharacters(in: .whitespaces).isEmpty || state.sIsSearching)
         }
     }
 
@@ -128,11 +123,11 @@ struct SearchView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(Array(typeChips.enumerated()), id: \.offset) { _, chip in
-                    let on = selectedType == chip.type
+                    let on = state.sSelectedType == chip.type
                     let hovered = hoveredChip == chip.label
                     Button {
-                        selectedType = chip.type
-                        visibleCount = 30
+                        state.sSelectedType = chip.type
+                        state.sVisibleCount = 30
                     } label: {
                         Text(chip.label)
                             .font(.system(size: 13))
@@ -155,7 +150,7 @@ struct SearchView: View {
 
     @ViewBuilder
     private var resultsArea: some View {
-        if isSearching {
+        if state.sIsSearching {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
                 VStack(alignment: .leading, spacing: 4) {
@@ -176,9 +171,9 @@ struct SearchView: View {
                     .foregroundColor(state.pal.muted)
             }
             .padding(.vertical, 8)
-        } else if let err = errorMessage {
+        } else if let err = state.sErrorMessage {
             errorBox(err)
-        } else if !hasSearched {
+        } else if !state.sHasSearched {
             if let msg = engineFailureMessage {
                 errorBox(msg)
             } else {
@@ -194,9 +189,9 @@ struct SearchView: View {
                 ForEach(shownResults) { result in
                     resultCard(result)
                 }
-                if filteredResults.count > visibleCount {
-                    Button("显示更多（还剩 \(filteredResults.count - visibleCount) 条）") {
-                        visibleCount = filteredResults.count
+                if filteredResults.count > state.sVisibleCount {
+                    Button("显示更多（还剩 \(filteredResults.count - state.sVisibleCount) 条）") {
+                        state.sVisibleCount = filteredResults.count
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -215,7 +210,7 @@ struct SearchView: View {
                 .foregroundColor(state.pal.muted)
             HStack(spacing: 8) {
                 Button("重试") {
-                    if keyword.trimmingCharacters(in: .whitespaces).isEmpty {
+                    if state.sKeyword.trimmingCharacters(in: .whitespaces).isEmpty {
                         Task { @MainActor in _ = await engine.ensureStarted() }
                     } else {
                         doSearch()
@@ -247,7 +242,7 @@ struct SearchView: View {
             HStack(spacing: 8) {
                 ForEach(exampleKeywords, id: \.self) { ex in
                     Button(ex) {
-                        keyword = ex
+                        state.sKeyword = ex
                         doSearch()
                     }
                     .buttonStyle(.bordered)
@@ -294,7 +289,7 @@ struct SearchView: View {
     }
 
     private func linkRow(_ link: PanSouLink) -> some View {
-        let dead = deadLinks.contains(link.url)
+        let dead = state.sDeadLinks.contains(link.url)
         let copied = copiedURL == link.url
         return HStack(spacing: 10) {
             Text(panSouTypeName(link.type))
@@ -353,7 +348,7 @@ struct SearchView: View {
                 Text("搜索服务未启动")
             }
             Spacer()
-            if hasSearched {
+            if state.sHasSearched {
                 Text("共 \(filteredResults.count) 条结果")
             }
         }
@@ -366,32 +361,32 @@ struct SearchView: View {
     // ------------------------------------------------------------------
 
     private func doSearch(forceRefresh: Bool = false) {
-        let kw = keyword.trimmingCharacters(in: .whitespaces)
+        let kw = state.sKeyword.trimmingCharacters(in: .whitespaces)
         guard !kw.isEmpty else { return }
-        searchTask?.cancel()
-        errorMessage = nil
-        hasSearched = true
-        isSearching = true
-        searchTask = Task { @MainActor in
+        state.sSearchTask?.cancel()
+        state.sErrorMessage = nil
+        state.sHasSearched = true
+        state.sIsSearching = true
+        state.sSearchTask = Task { @MainActor in
             do {
                 let data = try await engine.search(keyword: kw, forceRefresh: forceRefresh)
                 guard !Task.isCancelled else { return }
-                results = data.results
-                visibleCount = 30
-                deadLinks = []
-                isSearching = false
+                state.sResults = data.results
+                state.sVisibleCount = 30
+                state.sDeadLinks = []
+                state.sIsSearching = false
                 // 链接有效性在后台验，不挡着先看结果；死的变灰标“已失效”。
                 await checkLinks(for: data.results)
             } catch {
                 guard !Task.isCancelled else { return }
-                isSearching = false
-                results = []
+                state.sIsSearching = false
+                state.sResults = []
                 if case PanSouError.serviceUnavailable = error, !engine.lastError.isEmpty {
                     // 服务没起来：显示引擎记下的真正原因（启动超时 / 进程秒退 / 端口问题…），
                     // 而不是“搜索服务启动失败”那句通用兜底。
-                    errorMessage = engine.lastError
+                    state.sErrorMessage = engine.lastError
                 } else {
-                    errorMessage = (error as? LocalizedError)?.errorDescription ?? "搜索失败，请重试"
+                    state.sErrorMessage = (error as? LocalizedError)?.errorDescription ?? "搜索失败，请重试"
                 }
             }
         }
@@ -400,21 +395,21 @@ struct SearchView: View {
     /// 刷新：重新搜一次（refresh=false）。PanSou 服务端收到新请求时，
     /// 慢的来源会把缓存里补进来的结果带上，所以刷新能看到更多。
     private func refresh() {
-        guard hasSearched, !keyword.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        guard state.sHasSearched, !state.sKeyword.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         doSearch(forceRefresh: false)
     }
 
     /// × 清空：关键词和结果一起清回空闲状态。
     private func clearAll() {
-        searchTask?.cancel()
-        searchTask = nil
-        keyword = ""
-        results = []
-        hasSearched = false
-        isSearching = false
-        errorMessage = nil
-        deadLinks = []
-        visibleCount = 30
+        state.sSearchTask?.cancel()
+        state.sSearchTask = nil
+        state.sKeyword = ""
+        state.sResults = []
+        state.sHasSearched = false
+        state.sIsSearching = false
+        state.sErrorMessage = nil
+        state.sDeadLinks = []
+        state.sVisibleCount = 30
     }
 
     private func copyLink(_ link: PanSouLink) {
@@ -444,14 +439,14 @@ struct SearchView: View {
             let states = try await engine.checkLinks(items)
             var dead: Set<String> = []
             for (url, st) in states where st == "bad" { dead.insert(url) }
-            deadLinks = dead
+            state.sDeadLinks = dead
         } catch {
             // 验链接失败不挡结果：只当没验过，不标失效。
         }
     }
 
     private func linkVisible(_ link: PanSouLink) -> Bool {
-        guard let t = selectedType else { return true }
+        guard let t = state.sSelectedType else { return true }
         if t == "others" { return !listedTypes.contains(link.type) }
         return link.type == t
     }

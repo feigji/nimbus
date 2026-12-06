@@ -163,7 +163,7 @@ struct PerfView: View {
                               status: state.busy == nil ? "空闲待命" : "运行中",
                               mem: "—", cpu: "—",
                               calls: "\(state.bdCalls) 次", uptime: "—", pal: state.pal)
-                    EngineRow(name: "PanSou 搜索服务", role: "资源搜索（独立子进程）",
+                    EngineRow(name: "PanSou 搜索服务", role: "搜索（独立子进程）",
                               status: panSouStatus,
                               mem: panSouEngine.isRunning
                                 ? String(format: "%.0f MB", panSouEngine.memMB) : "—",

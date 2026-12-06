@@ -143,7 +143,7 @@ struct SidebarView: View {
             navGroup("概览", items: [(.dash, "首页", "square.grid.2x2.fill", nil)])
             navGroup("功能", items: [
                 (.files, "文件", "folder.fill", nil),
-                (.search, "资源搜索", "magnifyingglass", nil),
+                (.search, "搜索", "magnifyingglass", nil),
                 (.transfer, "转存", "tray.and.arrow.down.fill", nil),
                 (.tasks, "传输", "arrow.up.arrow.down", transferBadge > 0 ? transferBadge : nil),
                 (.recycle, "回收站", "trash", nil),
@@ -274,7 +274,7 @@ struct TopBarView: View {
         case .dash: return "首页"
         case .tasks: return "传输"
         case .transfer: return "转存"
-        case .search: return "资源搜索"
+        case .search: return "搜索"
         case .recycle: return "回收站"
         case .settings: return "设置"
         case .perf: return "性能"
