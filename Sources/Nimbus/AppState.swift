@@ -640,10 +640,10 @@ final class AppState: ObservableObject {
                     }
                 }
                 tListMsg = tItems.isEmpty ? "这个目录是空的。" : ""
-            case .failure:
+            case .failure(let e):
                 tItems = []
                 tSelected = []
-                tListMsg = "浏览失败，请检查链接和提取码后重试。"
+                tListMsg = isDeadShareLink(e) ? "链接已失效。" : "浏览失败，请检查链接和提取码后重试。"
             }
         case .transferGo(let r):
             switch r {
@@ -1060,6 +1060,14 @@ final class AppState: ObservableObject {
         tListMsg = ""
         tOutcome = .none
         tDest = ""
+    }
+
+    /// 分享链接是不是已经没了：bdpan 报 errno=13000（分享记录不存在，
+    /// 2026-12-07 用真机链接实测过）或 errno=13004（已过期 / 已取消 / 不存在，
+    /// 见 baidu-drive skill 的错误码表）时，链接本身已经失效、不是提取码错了
+    /// （提取码错是 errno=13003）。只看错误串里有没有这两个码。
+    private func isDeadShareLink(_ error: String) -> Bool {
+        error.contains("errno=13000") || error.contains("errno=13004")
     }
 
     /// 搜索页“转存”交接（v0.5.28）：把百度链接 + 提取码填进转存页，
