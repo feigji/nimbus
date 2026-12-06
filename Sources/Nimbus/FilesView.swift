@@ -84,7 +84,7 @@ struct FilesView: View {
                 if !state.fMsg.isEmpty {
                     Text(state.fMsg)
                         .font(.system(size: 13))
-                        .foregroundColor(state.pal.danger)
+                        .foregroundColor(state.pal.muted)
                         .padding(.bottom, 8)
                 }
                 if state.fLoaded && state.filteredItems().isEmpty {
