@@ -21,8 +21,9 @@ struct ShareTreeView: View {
     var onToggleExpand: (ShareItem) -> Void
     var onToggleCheck: ((ShareItem) -> Void)?
 
-    /// 每级缩进（演示页的树就是这么一层层往里缩的）。
-    private let indent: CGFloat = 24
+    /// 每级缩进（演示页定好的 36：标题文字到一级名字、一级到二级、
+    /// 二级到三级，每级都往右移 36；搜索页和转存页同一棵树，两边一样）。
+    private let indent: CGFloat = 36
     /// 悬停在哪个勾选框上（fsId）：跟原来转存页 fileRow 同款反馈。
     @State private var hoveredCheckbox: String? = nil
 
@@ -68,20 +69,20 @@ struct ShareTreeView: View {
 
     private func treeRow(_ item: ShareItem) -> some View {
         let checked = checkStateOf?(item)
-        return HStack(spacing: 10) {
+        return HStack(spacing: 6) {
             if item.isDir {
                 Button { onToggleExpand(item) } label: {
                     Image(systemName: isExpanded(item.path) ? "chevron.down" : "chevron.right")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(state.pal.muted)
-                        .frame(width: 20, height: 20)
+                        .frame(width: 16, height: 16)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(isExpanded(item.path) ? "收起" : "展开")
             } else {
                 // 文件没有小三角，占同样的宽度，图标才跟文件夹那行对齐。
-                Spacer().frame(width: 20)
+                Spacer().frame(width: 16)
             }
 
             if let st = checked {
@@ -101,12 +102,13 @@ struct ShareTreeView: View {
             Button {
                 if item.isDir { onToggleExpand(item) } else { onToggleCheck?(item) }
             } label: {
-                HStack(spacing: 14) {
-                    // 原生 Finder 图标：与原来转存页 fileRow 同款（44×44 透明占位框，图标 22pt 居中）。
+                HStack(spacing: 8) {
+                    // 原生 Finder 图标：24×24 透明占位框，图标 16pt 居中。
+                    // 占位框 + 间距是卡片标题 36 缩进算数的一部分，别随便改大。
                     FileGlyph(entry: FileEntry(fsid: item.fsId, name: item.name,
                                                path: item.path, isDir: item.isDir,
-                                               size: item.size), size: 22)
-                        .frame(width: 44, height: 44)
+                                               size: item.size), size: 16)
+                        .frame(width: 24, height: 24)
                     Text(item.name)
                         .font(.system(size: 15))
                         .foregroundColor(state.pal.text)
@@ -121,7 +123,7 @@ struct ShareTreeView: View {
             .buttonStyle(.plain)
             .contentShape(Rectangle())
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)

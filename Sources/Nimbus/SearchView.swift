@@ -57,10 +57,8 @@ struct SearchView: View {
                     HStack(alignment: .top, spacing: 12) {
                         PageTitle(title: "搜索")
                         Spacer()
-                        Button("刷新") { refresh() }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(!state.sHasSearched || state.sKeyword.trimmingCharacters(in: .whitespaces).isEmpty || state.sIsSearching)
+                        SmallIconButton(systemImage: "arrow.clockwise", help: "刷新",
+                                        enabled: state.sHasSearched && !state.sKeyword.trimmingCharacters(in: .whitespaces).isEmpty && !state.sIsSearching) { refresh() }
                             .padding(.top, 6)
                     }
                     searchRow
@@ -260,53 +258,57 @@ struct SearchView: View {
 
     private func resultCard(_ result: PanSouSearchResult) -> some View {
         // 展开只认百度链接（v0.5.33，演示页同款）：卡片里没有看得见的百度链接
-        // （比如只有夸克）就不给展开行；有就展开第一条看得见的百度链接。
+        // （比如只有夸克）就不给展开箭头，但标题前面留一个跟箭头等宽的空位，
+        // 标题才跟有箭头的卡对齐（演示页 .chev-spacer 同款，已实测）。
         // 卡片上不显示文件个数——PanSou 的 /api/search 本来就不给这个数，
         // 个数只能从展开后加载到的列表里数出来，不要为它去调接口。
-        // 版式（v0.5.34）：标题 → 展开行 → 简介 → 来源·时间 → 链接行
-        // （来源、时间、链接都在最下面）；点开后树从展开行下面打开，
-        // 把简介、来源、链接都顶下去。
+        // 版式（v0.5.36，演示页确认过）：标题行（小三角在标题左边）
+        // → 展开的树（紧贴标题下面，是卡片的主要内容）→ 间隔
+        // → 简介 → 来源·时间 → 链接行。标题是主要信息，简介、来源、
+        // 时间是次要信息、用小字。树里每级往右缩进 36（ShareTreeView
+        // 的 indent），标题文字到一级名字、一级到二级都一样宽，
+        // 一级整行也明显比标题往里缩。
         let baiduLink = result.links.first { $0.type == "baidu" && linkVisible($0) }
+        let treeKey = baiduLink.map { state.searchTreeKey(url: $0.url, dir: "") }
+        let expanded = treeKey.map { state.sTreeExpanded.contains($0) } ?? false
+        let hasSnippet = !result.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(alignment: .leading, spacing: 0) {
-            Text(result.title)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundColor(state.pal.text)
-                .lineLimit(2)
-            if let link = baiduLink {
-                let key = state.searchTreeKey(url: link.url, dir: "")
-                let expanded = state.sTreeExpanded.contains(key)
-                Button {
-                    state.toggleSearchTree(url: link.url, pwd: link.password, dir: "")
-                } label: {
-                    HStack(spacing: 6) {
+            HStack(alignment: .top, spacing: 10) {
+                if let link = baiduLink, let key = treeKey {
+                    Button {
+                        state.toggleSearchTree(url: link.url, pwd: link.password, dir: "")
+                    } label: {
                         Image(systemName: expanded ? "chevron.down" : "chevron.right")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundColor(state.pal.muted)
                             .frame(width: 20, height: 20)
                             .contentShape(Rectangle())
-                        Text(expanded ? "收起" : "展开，看里面有什么文件")
-                            .font(.system(size: 13))
-                            .foregroundColor(state.pal.muted)
                     }
+                    .buttonStyle(.plain)
+                    .help(expanded ? "收起文件列表" : "展开文件列表")
+                } else {
+                    // 没有百度链接就不给箭头，但留一个等宽空位，标题才跟有箭头的卡对齐。
+                    Spacer().frame(width: 20)
                 }
-                .buttonStyle(.plain)
-                .padding(.top, 6)
-                .help(expanded ? "收起文件列表" : "展开，看里面有什么文件")
-                if expanded {
-                    searchTreeSection(link: link, key: key)
-                }
+                Text(result.title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(state.pal.text)
+                    .lineLimit(2)
             }
-            if !result.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if let link = baiduLink, let key = treeKey, expanded {
+                searchTreeSection(link: link, key: key)
+            }
+            if hasSnippet {
                 Text(result.content)
-                    .font(.system(size: 13))
+                    .font(.system(size: 12.5))
                     .foregroundColor(state.pal.muted)
                     .lineLimit(2)
-                    .padding(.top, 6)
+                    .padding(.top, expanded ? 16 : 6)
             }
             Text(metaLine(result))
-                .font(.system(size: 12.5))
+                .font(.system(size: 12))
                 .foregroundColor(state.pal.faint)
-                .padding(.top, 6)
+                .padding(.top, hasSnippet ? 6 : (expanded ? 16 : 6))
             Divider().padding(.top, 10)
             ForEach(result.links.filter { linkVisible($0) }) { link in
                 linkRow(link)
