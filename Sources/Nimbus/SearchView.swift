@@ -316,9 +316,10 @@ struct SearchView: View {
                 .foregroundColor(state.pal.faint)
                 .padding(.top, hasSnippet ? 6 : 16)
                 .padding(.leading, 30)
-            Divider().padding(.top, 10)
+            Divider().padding(.top, 10).padding(.leading, 30)
             ForEach(result.links.filter { linkVisible($0) }) { link in
                 linkRow(link)
+                    .padding(.leading, 30)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
