@@ -546,7 +546,7 @@ final class AppState: ObservableObject {
             var children = [pid_t](repeating: 0, count: 64)
             let count = children.withUnsafeMutableBufferPointer { buf in
                 proc_listchildpids(pid, buf.baseAddress,
-                                   UInt32(buf.count * MemoryLayout<pid_t>.size))
+                                   Int32(buf.count * MemoryLayout<pid_t>.size))
             }
             guard count > 0 else { continue }
             for i in 0..<Int(count) {
