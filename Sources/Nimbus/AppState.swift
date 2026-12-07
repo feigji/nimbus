@@ -333,10 +333,11 @@ final class AppState: ObservableObject {
         if let bd = locateBdpan() {
             let now = Int(Date().timeIntervalSince1970)
             let sid = "gui-\(now)-\(String(ProcessInfo.processInfo.processIdentifier, radix: 16))"
-            engine = Engine(bd: bd, sid: sid)
-            engine.onTransferWaiting = { [weak self] in
+            let eng = Engine(bd: bd, sid: sid)
+            eng.onTransferWaiting = { [weak self] in
                 Task { @MainActor [weak self] in self?.tTransferWaiting = true }
             }
+            engine = eng
             armCheckingTimeout()
             send(.whoami, "正在检查登录状态")
         } else {
