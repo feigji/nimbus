@@ -762,7 +762,7 @@ struct TransferView: View {
             case .transferring:
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("正在转存…")
+                    Text(state.tTransferWaiting ? "正在等百度转存完成…" : "正在转存…")
                         .font(.system(size: 13.5))
                         .foregroundColor(state.pal.muted)
                     Spacer()
@@ -781,9 +781,9 @@ struct TransferView: View {
                 }
                 .padding(.top, 16)
                 .transition(.opacity)
-            case .failure:
+            case .failure(let reason):
                 HStack(spacing: 12) {
-                    Text("转存失败")
+                    Text("转存失败：\(reason)")
                         .font(.system(size: 13.5))
                         .foregroundColor(state.pal.muted)
                     Spacer()
@@ -810,9 +810,12 @@ struct TransferView: View {
 
 /// 勾选框：勾号用 trim 描边画出（v7：stroke-dashoffset 23→0，.2s，延迟 .03s）
 /// + scale .55→1（.18s）；半勾（v0.5.33 三态）是同一只框里的一横杠。
+/// 未勾选的边框是调用方给的主题灰（v0.5.34：之前写死白边 0.3，在浅色
+/// 主题的白底上看不见；深浅主题都用 pal.muted 才看得见）。
 struct AnimatedCheckmark: View {
     var state: CheckState
     var accent: Color
+    var border: Color
     @State private var progress: CGFloat = 0
 
     private var filled: Bool { state != .unchecked }
@@ -823,7 +826,7 @@ struct AnimatedCheckmark: View {
                 .fill(filled ? accent : Color.clear)
                 .frame(width: 20, height: 20)
                 .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(filled ? accent : Color.white.opacity(0.3), lineWidth: 1.5))
+                    .strokeBorder(filled ? accent : border, lineWidth: 1.5))
             if state == .half {
                 RoundedRectangle(cornerRadius: 1.3, style: .continuous)
                     .fill(Color.white)

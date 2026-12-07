@@ -137,6 +137,9 @@ final class Engine {
     var confirmed = false
     let bdCalls = Counter()
     let apiCalls = Counter()
+    /// 转存进入“等百度落盘”阶段时的通知（v0.5.34）：doTransfer 在后台
+    /// 引擎队列里调，调用方自行跳回主线程更新 UI。
+    var onTransferWaiting: (() -> Void)?
 
     init(bd: BdPan, sid: String) {
         self.bd = bd
@@ -379,6 +382,13 @@ final class Engine {
         case .success(let x):
             xp = x
         }
+        // 等百度转存真的落进 bdpan 区再归位（v0.5.34）：bdpan transfer /
+        // transfer select 只返回 status=submitted（任务已提交，还没完成）；
+        // 不等就直接移会撞上“源文件还没到”，归位失败、文件几分钟后才出现在
+        // bdpan 区。等的时候转存页显示正在等百度转存完成。
+        if !names.isEmpty, let reason = waitForTransferLanding(xp: xp, names: names) {
+            return .failure(reason)
+        }
         var moved = 0
         var renamed: [String] = []
         for name in names {
@@ -411,6 +421,60 @@ final class Engine {
             msg += "（目标同名已自动改名：\(renamed.joined(separator: "、"))）"
         }
         return .success((moved, msg))
+    }
+
+    /// 等待转存落盘（v0.5.34）：每 3 秒查一次 bdpan 区，直到 names 里的每个
+    /// 名字都出现且稳定（文件：大小连续两次一样；文件夹：子项数连续两次
+    /// 一样），返回 nil；15 分钟还没齐，返回超时原因。list 某次失败不直接
+    /// 报错——当作还没到，继续等，超时再报。转存可能因重名落在“名 (1)”
+    /// 这种名字下，匹配时也认这种改名形态（与 resolveTransferMove 同款判定）。
+    /// 注意：调用方在引擎串行队列里跑，Thread.sleep 不会卡 UI。
+    private func waitForTransferLanding(xp: XpanClient, names: [String]) -> String? {
+        let deadline = Date().addingTimeInterval(15 * 60)
+        var previous: [String: UInt64] = [:]
+        var notified = false
+        while true {
+            var current: [String: UInt64] = [:]
+            var allPresent = true
+            if let zoneItems = try? xp.list(BDPAN_ZONE) {
+                for name in names {
+                    guard let item = zoneItems.first(where: { $0.name == name })
+                        ?? renamedLanding(in: zoneItems, for: name) else {
+                        allPresent = false
+                        break
+                    }
+                    if item.isDir {
+                        current[name] = UInt64((try? xp.list(item.path))?.count ?? 0)
+                    } else {
+                        current[name] = item.size
+                    }
+                }
+            } else {
+                allPresent = false
+            }
+            if allPresent && !current.isEmpty && current == previous { return nil }
+            previous = current
+            if Date() >= deadline {
+                return "百度转存超时（15 分钟），文件还没落进 bdpan 区，请稍后在文件页查看或手动移动"
+            }
+            if !notified {
+                notified = true
+                onTransferWaiting?()
+            }
+            Thread.sleep(forTimeInterval: 3)
+        }
+    }
+
+    /// 在 bdpan 区里找 name 落盘时被改名的实际条目（“主名 (数字)”形态，
+    /// 与 resolveTransferMove 的判定一致）；找不到返回 nil。
+    private func renamedLanding(in zoneItems: [FileEntry], for name: String) -> FileEntry? {
+        let (stem, ext) = splitNameExt(name)
+        return zoneItems.first(where: {
+            let (s, e) = splitNameExt($0.name)
+            guard e == ext, s.hasPrefix(stem + " ("), s.hasSuffix(")") else { return false }
+            let num = s.dropFirst((stem + " (").count).dropLast()
+            return !num.isEmpty && num.allSatisfy { $0.isNumber }
+        })
     }
 
     /// 转存归位 errno 12 的兜底诊断（见 doTransfer）：

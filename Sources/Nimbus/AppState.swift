@@ -4,10 +4,10 @@ import Combine
 import Darwin // 性能采样用 Mach task_info（进程内取数，不起 ps 子进程）
 
 /// 转存结果行（v0.5.20）：一行文字 + 右边一个点按即清空的按钮。
-/// success 带转存成功的文件数；failure 不带原因（链接有问题时用户
-/// 直接点 Clear 重来，不用看报错细节）。
+/// success 带转存成功的文件数；failure 带原因（v0.5.34 起：之前原因直接
+/// 丢掉、页面只写“转存失败”，查不出是哪一步出的错，现在把原因写出来）。
 enum TransferOutcome: Equatable {
-    case none, transferring, success(count: Int), failure
+    case none, transferring, success(count: Int), failure(String)
 }
 
 /// 一次 transferList 发往哪里（v0.5.33）：搜索树某节点，还是转存树某目录
@@ -171,9 +171,13 @@ final class AppState: ObservableObject {
     /// 不然交接后转存页的防抖认不出这条链接已经加载过、会重复发一次）。
     var tLastAutoLoadedURL = ""
     /// 转存结果行（v0.5.20）：成功只一行“已存入 N 个文件”+ OK，失败只一行
-    /// “转存失败”+ Clear，都由用户点按清空整页；转存中显示“正在转存…”。
+    /// “转存失败：原因”+ Clear，都由用户点按清空整页；转存中显示“正在转存…”。
     /// 没有任务卡、没有进度条、没有历史。失败一律中性灰，绝不用红字。
     @Published var tOutcome: TransferOutcome = .none
+    /// 转存是否已进入“等百度落盘”阶段（v0.5.34）：Engine 的 onTransferWaiting
+    /// 回调置起，job 结束（成功/失败）或整页清空时清掉；转存页据此把
+    /// “正在转存…”换成“正在等百度转存完成…”。
+    @Published var tTransferWaiting = false
     /// 分享列表状态行（目录空 / 浏览失败）：中性灰小字，显示在文件树位置。
     @Published var tListMsg = ""
     /// 存入位置常用预设（settings.json 的 destPresets；v0.5.21 起不自带
@@ -330,6 +334,9 @@ final class AppState: ObservableObject {
             let now = Int(Date().timeIntervalSince1970)
             let sid = "gui-\(now)-\(String(ProcessInfo.processInfo.processIdentifier, radix: 16))"
             engine = Engine(bd: bd, sid: sid)
+            engine.onTransferWaiting = { [weak self] in
+                Task { @MainActor [weak self] in self?.tTransferWaiting = true }
+            }
             armCheckingTimeout()
             send(.whoami, "正在检查登录状态")
         } else {
@@ -711,12 +718,14 @@ final class AppState: ObservableObject {
                 clearTransferTree()
                 tListMsg = ""
                 tOutcome = .success(count: count)
+                tTransferWaiting = false
                 fLoaded = false
                 // 转存改了网盘内容：下次文件列表回来后立即刷首页，不等 30 秒定时器。
                 dashRefreshPending = true
                 accountRefreshPending = true
-            case .failure:
-                tOutcome = .failure
+            case .failure(let e):
+                tOutcome = .failure(e)
+                tTransferWaiting = false
             }
         case .lsBd(let target, let r):
             switch r {
@@ -1116,6 +1125,7 @@ final class AppState: ObservableObject {
         clearTransferTree()
         tListMsg = ""
         tOutcome = .none
+        tTransferWaiting = false
         tDest = ""
         tLastAutoLoadedURL = ""
     }

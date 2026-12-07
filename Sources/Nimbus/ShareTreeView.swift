@@ -86,7 +86,7 @@ struct ShareTreeView: View {
 
             if let st = checked {
                 Button { onToggleCheck?(item) } label: {
-                    AnimatedCheckmark(state: st, accent: state.pal.accent)
+                    AnimatedCheckmark(state: st, accent: state.pal.accent, border: state.pal.muted)
                         .frame(width: 30, height: 30)
                         .contentShape(Rectangle())
                         .background(
