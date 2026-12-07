@@ -67,8 +67,8 @@ jobs:
           go build -o pansou .
           file pansou
           ls -lh pansou
-          cp pansou ../packaging/resources/pansou
-          chmod +x ../packaging/resources/pansou
+          cp pansou "../packaging/resources/Nimbus (pansou)"
+          chmod +x "../packaging/resources/Nimbus (pansou)"
 
       - name: Build & assemble Nimbus.app
         run: bash packaging/assemble.sh
@@ -87,10 +87,13 @@ jobs:
           test "$ICON_NAME" = "AppIcon"
           echo "-- Resources --"
           ls -la "$APP/Contents/Resources" "$APP/Contents/Resources/scripts"
-          test -x "$APP/Contents/Resources/bdpan"
+          test -x "$APP/Contents/Resources/Nimbus (bdpan)"
+          # login.sh 从 PATH 里找 bdpan：Resources 里的 bdpan 是指向
+          # Nimbus (bdpan) 的符号链接，改名不断登录路。
+          test -L "$APP/Contents/Resources/bdpan"
           test -f "$APP/Contents/Resources/scripts/login.sh"
           test -f "$APP/Contents/Resources/VERSION"
-          test -x "$APP/Contents/Resources/pansou"
+          test -x "$APP/Contents/Resources/Nimbus (pansou)"
           test -f "$APP/Contents/Resources/PanSou-VERSION"
           echo "-- PanSou version pin --"
           cat "$APP/Contents/Resources/PanSou-VERSION"
@@ -108,7 +111,7 @@ jobs:
       - name: Smoke-test bundled PanSou binary
         run: |
           set -euo pipefail
-          BIN="build/Nimbus.app/Contents/Resources/pansou"
+          BIN="build/Nimbus.app/Contents/Resources/Nimbus (pansou)"
           CACHE="$(mktemp -d)/cache"
           mkdir -p "$CACHE"
           PORT=18099 \

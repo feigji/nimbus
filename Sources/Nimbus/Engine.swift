@@ -12,10 +12,13 @@ struct BdPan {
     var loginScript: String?
 }
 
-/// 定位顺序：.app 包内 Resources/bdpan → 可执行文件同目录 → ~/.local/bin/bdpan
+/// 定位顺序：.app 包内 Resources/Nimbus (bdpan) → 可执行文件同目录 → ~/.local/bin/bdpan
 /// 注意：bdpan CLI 自身的登录配置在 ~/.config/bdpan/，那是第三方 CLI
 /// 自有的目录，不属于 Nimbus。Nimbus 不重定向它的 HOME/XDG，也不去
 /// 动它——Nimbus 自己写的文件只在 ~/Library/Application Support/Nimbus/ 下。
+/// 包内二进制叫 Nimbus (bdpan)（v0.5.35：活动监视器里搜 Nimbus 就能找到它）；
+/// Resources 里另有一个同名符号链接 bdpan 指向它——login.sh 是从 PATH 里
+/// 找 bdpan 的，runLoginScript 会把 Resources 放进 PATH，链接不断登录路。
 func locateBdpan() -> BdPan? {
     let fm = FileManager.default
     var candidates: [(String, String?)] = []
@@ -24,10 +27,10 @@ func locateBdpan() -> BdPan? {
         let dir = (exe as NSString).deletingLastPathComponent
         let resources = (dir as NSString).appendingPathComponent("../Resources")
         candidates.append((
-            (resources as NSString).appendingPathComponent("bdpan"),
+            (resources as NSString).appendingPathComponent("Nimbus (bdpan)"),
             (resources as NSString).appendingPathComponent("scripts/login.sh")
         ))
-        candidates.append(((dir as NSString).appendingPathComponent("bdpan"), nil))
+        candidates.append(((dir as NSString).appendingPathComponent("Nimbus (bdpan)"), nil))
     }
     let home = fm.homeDirectoryForCurrentUser.path
     candidates.append(((home as NSString).appendingPathComponent(".local/bin/bdpan"), nil))

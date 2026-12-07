@@ -242,6 +242,11 @@ final class AppState: ObservableObject {
     // 性能
     @Published var perfCPU: Double = 0
     @Published var perfMemMB: Double = 0
+    /// 全部进程内存合计（MB）：主进程 phys_footprint + 全部子进程 RSS，
+    /// 共享内存不重复计。子进程明细见 sampleChildrenMemory 的注释。
+    @Published var perfTotalMemMB: Double = 0
+    /// 活着的 bdpan 子进程内存（MB）；没有 bdpan 子进程时为 nil。
+    @Published var bdpanChildMemMB: Double? = nil
     @Published var perfCPUHist: [Double] = []
     @Published var perfMemHist: [Double] = []
     @Published var tick = Date()
@@ -517,6 +522,58 @@ final class AppState: ObservableObject {
         return (cpu, UInt64(vm.phys_footprint))
     }
 
+    /// 全部子进程内存：用 libproc 在进程内枚举全部后代进程（不另起 ps 子进程），
+    /// 逐个读 RSS（proc_pidinfo PROC_PIDTASKINFO）加起来。递归枚举，不只看
+    /// 直接子进程——login.sh（bash）下面还会再起一个 bdpan，只看直接子进程
+    /// 会漏掉它；PanSou、bdpan、bash 等所有后代都在内，一个不漏。
+    /// 注意口径：子进程读不到 phys_footprint——task_for_pid 要
+    /// task_for_pid-allow 权限，ad-hoc 签名没有（PanSouEngine 的 ps 采样
+    /// 注释里也写了这点）——所以子进程这部分是 RSS，不是 phys_footprint。
+    /// Go 写的子进程（bdpan、PanSou）几乎不共享系统库，RSS 与 phys_footprint
+    /// 只差几 MB；总数 = 主进程 phys_footprint + 各子进程 RSS，共享内存
+    /// 不重复计。返回（全部子进程 RSS 字节数，活着的 bdpan 子进程 RSS 字节
+    /// 数，没有时 nil）。
+    nonisolated private static func sampleChildrenMemory() -> (totalBytes: UInt64, bdpanBytes: UInt64?) {
+        var total: UInt64 = 0
+        var bdpan: UInt64? = nil
+        var queue: [pid_t] = [getpid()]
+        var seen: Set<pid_t> = [getpid()]
+        var index = 0
+        // 防御上限：后代进程数异常多时不无限枚举。
+        while index < queue.count && seen.count < 512 {
+            let pid = queue[index]
+            index += 1
+            var children = [pid_t](repeating: 0, count: 64)
+            let count = children.withUnsafeMutableBufferPointer { buf in
+                proc_listchildpids(pid, buf.baseAddress,
+                                   UInt32(buf.count * MemoryLayout<pid_t>.size))
+            }
+            guard count > 0 else { continue }
+            for i in 0..<Int(count) {
+                let child = children[i]
+                guard !seen.contains(child) else { continue }
+                seen.insert(child)
+                queue.append(child)
+                var info = proc_taskinfo()
+                let got = proc_pidinfo(child, PROC_PIDTASKINFO, 0, &info,
+                                       Int32(MemoryLayout<proc_taskinfo>.size))
+                guard got == MemoryLayout<proc_taskinfo>.size else { continue }
+                total += info.pti_resident_size
+                var pathBuf = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+                let pathLen = pathBuf.withUnsafeMutableBufferPointer { buf in
+                    proc_pidpath(child, buf.baseAddress, UInt32(buf.count))
+                }
+                if pathLen > 0 {
+                    let last = (String(cString: pathBuf) as NSString).lastPathComponent
+                    if last == "Nimbus (bdpan)" || last == "bdpan" {
+                        bdpan = (bdpan ?? 0) + info.pti_resident_size
+                    }
+                }
+            }
+        }
+        return (total, bdpan)
+    }
+
     private func startPerfSampler() {
         // 上次采样的累计 CPU 秒数与时刻（只活在 Timer 闭包里，主线程串行访问）。
         var lastCPU: Double?
@@ -524,6 +581,7 @@ final class AppState: ObservableObject {
         Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
             // Mach 调用是廉价系统调用，直接在定时器线程做；只把发布跳回主线程。
             guard let sample = Self.sampleProcessUsage() else { return }
+            let children = Self.sampleChildrenMemory()
             let now = Date()
             var cpu: Double?
             if let prev = lastCPU, let prevAt = lastAt {
@@ -538,6 +596,8 @@ final class AppState: ObservableObject {
                 // 首个采样没有“上次”可算差值，CPU 保持上次显示值（初始为 0），只更新内存。
                 if let cpu { self.perfCPU = cpu }
                 self.perfMemMB = memMB
+                self.perfTotalMemMB = memMB + Double(children.totalBytes) / 1_048_576.0
+                self.bdpanChildMemMB = children.bdpanBytes.map { Double($0) / 1_048_576.0 }
                 if let cpu {
                     self.perfCPUHist.append(cpu)
                     if self.perfCPUHist.count > 40 { self.perfCPUHist.removeFirst() }

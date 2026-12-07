@@ -410,11 +410,11 @@ final class PanSouEngine: ObservableObject {
         return env
     }
 
-    /// 定位顺序：.app 包内 Resources/pansou（CI 打进去的那个）。
+    /// 定位顺序：.app 包内 Resources/Nimbus (pansou)（CI 打进去的那个）。
     /// 开发模式下包里没有，就报“找不到程序”，不静默回退到别处。
     static func locateBinary() -> String? {
         let fm = FileManager.default
-        if let res = Bundle.main.resourceURL?.appendingPathComponent("pansou").path,
+        if let res = Bundle.main.resourceURL?.appendingPathComponent("Nimbus (pansou)").path,
            fm.fileExists(atPath: res) {
             return res
         }

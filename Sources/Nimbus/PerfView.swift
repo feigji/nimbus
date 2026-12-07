@@ -129,10 +129,15 @@ struct PerfView: View {
                     .hoverLift(hoveredStat == 2)
                 }
 
-                // 子进程明细：五个逻辑引擎。bdpan 与传输/上传引擎不常驻独立进程，
+                // 子进程明细：五个逻辑引擎。传输/上传引擎不常驻独立进程，
                 // 其内存/CPU 记在主进程内，不伪造 OS 进程数据；只列真实调用计数与运行状态。
                 // PanSou 是真的独立子进程（只在搜索页第一次用时启动），
                 // 内存/CPU 是对真实 PID 的 ps 采样（每 5 秒），不是编的。
+                // bdpan 行：转存、列目录等操作时活着的 bdpan 子进程，内存是
+                // AppState 每 1.2 秒用 libproc 读到的真实 RSS；没活着时显示“—”。
+                // 最末一行“全部进程合计”= 主进程 phys_footprint + 全部子进程 RSS，
+                // 共享内存不重复计（子进程读不到 phys_footprint，见 AppState
+                // sampleChildrenMemory 的注释）。
                 VStack(alignment: .leading, spacing: 0) {
                     Text("子进程明细")
                         .font(.system(size: 15, weight: .semibold))
@@ -161,7 +166,8 @@ struct PerfView: View {
                               uptime: uptimeText, pal: state.pal)
                     EngineRow(name: "bdpan 引擎", role: "文件浏览、转存与分享",
                               status: state.busy == nil ? "空闲待命" : "运行中",
-                              mem: "—", cpu: "—",
+                              mem: state.bdpanChildMemMB.map { String(format: "%.0f MB", $0) } ?? "—",
+                              cpu: "—",
                               calls: "\(state.bdCalls) 次", uptime: "—", pal: state.pal)
                     EngineRow(name: "PanSou 搜索服务", role: "搜索（独立子进程）",
                               status: panSouStatus,
@@ -171,6 +177,10 @@ struct PerfView: View {
                                 ? String(format: "%.1f%%", panSouEngine.cpuPercent) : "—",
                               calls: "\(panSouEngine.searchCalls) 次搜索",
                               uptime: panSouUptimeText, pal: state.pal)
+                    EngineRow(name: "全部进程合计", role: "主进程 + 全部子进程",
+                              status: "—",
+                              mem: String(format: "%.0f MB", state.perfTotalMemMB),
+                              cpu: "—", calls: "—", uptime: "—", pal: state.pal)
                 }
                 .cardStyle(state.pal, padding: 20)
                 .padding(.top, 16)
