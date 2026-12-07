@@ -262,15 +262,16 @@ struct SearchView: View {
         // 标题才跟有箭头的卡对齐（演示页 .chev-spacer 同款，已实测）。
         // 卡片上不显示文件个数——PanSou 的 /api/search 本来就不给这个数，
         // 个数只能从展开后加载到的列表里数出来，不要为它去调接口。
-        // 版式（v0.5.37，演示页确认过）：标题行（小三角在标题左边）
+        // 版式（v0.5.38，真机确认过）：标题行（小三角在标题左边）
         // → 展开的树（紧贴标题下面，是卡片的主要内容）→ 间隔
         // → 简介 → 来源·时间 → 链接行。标题是主要信息，简介、来源、
-        // 时间是次要信息、用小字。简介跟标题/树的距离固定 16（v0.5.36
-        // 收起时只有 6，太紧了）。小三角和标题文字每级都往右移 36：
-        // 标题三角在 0、一级三角在 36、二级 72、三级 108；标题文字
-        // 在 54、一级名字在 90、二级 126、三级 162（标题三角框加宽
-        // 到 44、树整体再往右 24，算数才对得上；转存页的树没动，
-        // 那 24 只加在搜索卡的 searchTreeSection 里）。
+        // 时间是次要信息、用小字。简介跟标题/树的距离固定 16。
+        // 标题、简介、来源·时间左对齐：标题文字在 30（小三角框 20 +
+        // 间距 10），简介和来源·时间也从 30 开始；链接行整行在最下面。
+        // 小三角每级往右移 36：标题三角在 0、一级三角在 36、二级 72、
+        // 三级 108（树整体往右 24，只加在搜索卡的 searchTreeSection 里，
+        // 转存页的树没动）；标题文字到一级名字是 60（30→90，一级到二级
+        // 还是 36），这个宽度差是树里的行带了文件夹图标、用户已确认过。
         // ShareTreeView 的 indent 仍是 36，搜索页和转存页同一棵树。
         let baiduLink = result.links.first { $0.type == "baidu" && linkVisible($0) }
         let treeKey = baiduLink.map { state.searchTreeKey(url: $0.url, dir: "") }
@@ -285,14 +286,14 @@ struct SearchView: View {
                         Image(systemName: expanded ? "chevron.down" : "chevron.right")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundColor(state.pal.muted)
-                            .frame(width: 44, height: 20, alignment: .leading)
+                            .frame(width: 20, height: 20)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help(expanded ? "收起文件列表" : "展开文件列表")
                 } else {
                     // 没有百度链接就不给箭头，但留一个等宽空位，标题才跟有箭头的卡对齐。
-                    Spacer().frame(width: 44)
+                    Spacer().frame(width: 20)
                 }
                 Text(result.title)
                     .font(.system(size: 15, weight: .semibold))
@@ -308,11 +309,13 @@ struct SearchView: View {
                     .foregroundColor(state.pal.muted)
                     .lineLimit(2)
                     .padding(.top, 16)
+                    .padding(.leading, 30)
             }
             Text(metaLine(result))
                 .font(.system(size: 12))
                 .foregroundColor(state.pal.faint)
                 .padding(.top, hasSnippet ? 6 : 16)
+                .padding(.leading, 30)
             Divider().padding(.top, 10)
             ForEach(result.links.filter { linkVisible($0) }) { link in
                 linkRow(link)
