@@ -420,7 +420,12 @@ struct PrimaryButton: View {
     /// 不铺蓝渐变底、不加蓝阴影；字改跟主题走（深色近白、浅色深色），
     /// 不然白字落在透明玻璃上、浅色底下看不清。默认 false，其他页不动。
     var glass: Bool = false
+    /// v0.5.43：true = 微浮悬停（设置页专用），见 GhostButton。
+    var microFloat: Bool = false
     let action: () -> Void
+
+    /// 微浮模式下当前是否悬停。
+    @State private var hovered = false
 
     var body: some View {
         Button(action: action) {
@@ -436,14 +441,28 @@ struct PrimaryButton: View {
                                 colors: [Palette.rgba(47, 123, 255), Palette.rgba(31, 107, 255)],
                                 startPoint: .leading, endPoint: .trailing
                             )
+                        } else if microFloat && hovered {
+                            Capsule().fill(state.pal.hoverBg)
                         }
                     }
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 999, style: .continuous))
+                .overlay(
+                    Group {
+                        if microFloat {
+                            Capsule().strokeBorder(hovered ? state.pal.stroke : Color.clear, lineWidth: 1)
+                        }
+                    }
+                )
                 .shadow(color: glass ? .clear : Palette.rgba(31, 107, 255).opacity(enabled ? 0.35 : 0), radius: 10, y: 4)
         }
         .buttonStyle(.plain)
         .settingsGlass(glass, in: Capsule())
+        .offset(y: (microFloat && hovered) ? -2 : 0)
+        .shadow(color: .black.opacity((microFloat && hovered) ? (state.dark ? 0.22 : 0.10) : 0),
+                radius: (microFloat && hovered) ? 5 : 0, x: 0, y: (microFloat && hovered) ? 2 : 0)
+        .onHover { if microFloat { hovered = enabled && $0 } }
+        .animation(.easeOut(duration: 0.22), value: hovered)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.45)
     }
@@ -456,7 +475,15 @@ struct GhostButton: View {
     /// v0.5.10：true = 设置页专用——本体换成原生 Liquid Glass（.clear），
     /// 不铺白底。默认 false，其他页不动。
     var glass: Bool = false
+    /// v0.5.43：true = 微浮悬停（设置页专用）——设置页里默认下载目录、数据目录、
+    /// 搜索缓存等行的操作按钮也是小卡片，之前没有悬停动画，补成微浮（2px 上浮 +
+    /// 小而紧的淡阴影 + 背景微变 + 边框略深），和 v0.5.42 分段选项那套一致。
+    /// 默认 false，其他页不动。
+    var microFloat: Bool = false
     let action: () -> Void
+
+    /// 微浮模式下当前是否悬停。
+    @State private var hovered = false
 
     var body: some View {
         Button(action: action) {
@@ -469,12 +496,26 @@ struct GhostButton: View {
                     Group {
                         if !glass {
                             RoundedRectangle(cornerRadius: 999, style: .continuous).fill(Palette.rgba(255, 255, 255, state.dark ? 20 : 90))
+                        } else if microFloat && hovered {
+                            Capsule().fill(state.pal.hoverBg)
+                        }
+                    }
+                )
+                .overlay(
+                    Group {
+                        if microFloat {
+                            Capsule().strokeBorder(hovered ? state.pal.stroke : Color.clear, lineWidth: 1)
                         }
                     }
                 )
         }
         .buttonStyle(.plain)
         .settingsGlass(glass, in: Capsule())
+        .offset(y: (microFloat && hovered) ? -2 : 0)
+        .shadow(color: .black.opacity((microFloat && hovered) ? (state.dark ? 0.22 : 0.10) : 0),
+                radius: (microFloat && hovered) ? 5 : 0, x: 0, y: (microFloat && hovered) ? 2 : 0)
+        .onHover { if microFloat { hovered = enabled && $0 } }
+        .animation(.easeOut(duration: 0.22), value: hovered)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.45)
     }
@@ -489,7 +530,12 @@ struct DangerButton: View {
     /// 不铺红底、不描红边；红字保留，危险操作仍一眼认得出。
     /// 默认 false，其他页不动。
     var glass: Bool = false
+    /// v0.5.43：true = 微浮悬停（设置页专用），见 GhostButton。
+    var microFloat: Bool = false
     let action: () -> Void
+
+    /// 微浮模式下当前是否悬停。
+    @State private var hovered = false
 
     var body: some View {
         Button(action: action) {
@@ -502,6 +548,8 @@ struct DangerButton: View {
                     Group {
                         if !glass {
                             RoundedRectangle(cornerRadius: 999, style: .continuous).fill(Palette.rgba(255, 69, 58, 38))
+                        } else if microFloat && hovered {
+                            Capsule().fill(state.pal.hoverBg)
                         }
                     }
                 )
@@ -510,12 +558,19 @@ struct DangerButton: View {
                         if !glass {
                             RoundedRectangle(cornerRadius: 999, style: .continuous)
                                 .strokeBorder(Palette.rgba(255, 69, 58, 89), lineWidth: 1)
+                        } else if microFloat {
+                            Capsule().strokeBorder(hovered ? state.pal.stroke : Color.clear, lineWidth: 1)
                         }
                     }
                 )
         }
         .buttonStyle(.plain)
         .settingsGlass(glass, in: Capsule())
+        .offset(y: (microFloat && hovered) ? -2 : 0)
+        .shadow(color: .black.opacity((microFloat && hovered) ? (state.dark ? 0.22 : 0.10) : 0),
+                radius: (microFloat && hovered) ? 5 : 0, x: 0, y: (microFloat && hovered) ? 2 : 0)
+        .onHover { if microFloat { hovered = enabled && $0 } }
+        .animation(.easeOut(duration: 0.22), value: hovered)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.45)
     }
@@ -528,7 +583,12 @@ struct SmallButton: View {
     /// v0.5.10：true = 设置页专用——本体换成原生 Liquid Glass（.clear），
     /// 不铺 segBg 底。默认 false，其他页不动。
     var glass: Bool = false
+    /// v0.5.43：true = 微浮悬停（设置页专用），见 GhostButton。
+    var microFloat: Bool = false
     let action: () -> Void
+
+    /// 微浮模式下当前是否悬停。
+    @State private var hovered = false
 
     var body: some View {
         Button(action: action) {
@@ -541,12 +601,26 @@ struct SmallButton: View {
                     Group {
                         if !glass {
                             RoundedRectangle(cornerRadius: 999, style: .continuous).fill(state.pal.segBg)
+                        } else if microFloat && hovered {
+                            Capsule().fill(state.pal.hoverBg)
+                        }
+                    }
+                )
+                .overlay(
+                    Group {
+                        if microFloat {
+                            Capsule().strokeBorder(hovered ? state.pal.stroke : Color.clear, lineWidth: 1)
                         }
                     }
                 )
         }
         .buttonStyle(.plain)
         .settingsGlass(glass, in: Capsule())
+        .offset(y: (microFloat && hovered) ? -2 : 0)
+        .shadow(color: .black.opacity((microFloat && hovered) ? (state.dark ? 0.22 : 0.10) : 0),
+                radius: (microFloat && hovered) ? 5 : 0, x: 0, y: (microFloat && hovered) ? 2 : 0)
+        .onHover { if microFloat { hovered = enabled && $0 } }
+        .animation(.easeOut(duration: 0.22), value: hovered)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.45)
     }

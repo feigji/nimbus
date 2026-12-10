@@ -162,7 +162,7 @@ struct SettingsView: View {
                     .opacity(state.theme == .transparent ? 0.4 : 1)
                     Divider().opacity(0.4)
                     settingRow(title: "默认下载目录", desc: downloadDirPath) {
-                        GhostButton(title: "更改", glass: true) {
+                        GhostButton(title: "更改", glass: true, microFloat: true) {
                             pickDownloadDir()
                         }
                     }
@@ -233,10 +233,10 @@ struct SettingsView: View {
                                desc: "\(LocalStore.appSupportDir().path) · 当前 \(fmtSize(state.dataSize))",
                                descCheck: logsNumCheck, animateDesc: true) {
                         HStack(spacing: 10) {
-                            GhostButton(title: "在 Finder 中打开", glass: true) {
+                            GhostButton(title: "在 Finder 中打开", glass: true, microFloat: true) {
                                 NSWorkspace.shared.open(LocalStore.appSupportDir())
                             }
-                            GhostButton(title: logsClearFlash ? "✓ 已清除" : "清理缓存与日志", glass: true) {
+                            GhostButton(title: logsClearFlash ? "✓ 已清除" : "清理缓存与日志", glass: true, microFloat: true) {
                                 clearCacheAndLogs()
                             }
                         }
@@ -263,10 +263,10 @@ struct SettingsView: View {
                                desc: "PanSou/cache · 当前 \(fmtSize(panSouCacheSize))",
                                descCheck: panSouCacheCheck, animateDesc: true) {
                         HStack(spacing: 10) {
-                            GhostButton(title: "查看日志", glass: true) {
+                            GhostButton(title: "查看日志", glass: true, microFloat: true) {
                                 NSWorkspace.shared.open(LocalStore.panSouLogURL())
                             }
-                            GhostButton(title: panSouCacheFlash ? "✓ 已清除" : "清除搜索缓存", glass: true) {
+                            GhostButton(title: panSouCacheFlash ? "✓ 已清除" : "清除搜索缓存", glass: true, microFloat: true) {
                                 clearPanSouCache()
                             }
                         }
@@ -316,10 +316,10 @@ struct SettingsView: View {
                         }
                         Spacer()
                         if state.hasToken {
-                            GhostButton(title: "重新校验", enabled: !busy, glass: true) {
+                            GhostButton(title: "重新校验", enabled: !busy, glass: true, microFloat: true) {
                                 state.send(.xUinfo, "正在校验全盘 API")
                             }
-                            DangerButton(title: "清除授权", enabled: !busy, glass: true) {
+                            DangerButton(title: "清除授权", enabled: !busy, glass: true, microFloat: true) {
                                 state.send(.clearToken, "正在清除授权")
                             }
                         } else {
@@ -334,7 +334,7 @@ struct SettingsView: View {
                                     .strokeBorder(state.pal.inputStroke, lineWidth: 1))
                             PrimaryButton(title: "保存并校验",
                                           enabled: !busy && !state.tokenInput.trimmingCharacters(in: .whitespaces).isEmpty,
-                                          glass: true) {
+                                          glass: true, microFloat: true) {
                                 state.send(.saveToken(token: state.tokenInput.trimmingCharacters(in: .whitespaces)),
                                            "正在校验令牌")
                             }
@@ -364,7 +364,7 @@ struct SettingsView: View {
                         .padding(.top, 6)
                     }
                     if !state.logoutArmed {
-                        DangerButton(title: "退出登录", enabled: !busy, glass: true) {
+                        DangerButton(title: "退出登录", enabled: !busy, glass: true, microFloat: true) {
                             state.logoutArmed = true
                         }
                         .padding(.top, 10)
@@ -373,10 +373,10 @@ struct SettingsView: View {
                             Text("确认退出登录？退出后需要重新授权。")
                                 .font(.system(size: 14))
                                 .foregroundColor(state.pal.danger)
-                            DangerButton(title: "确认退出", enabled: !busy, glass: true) {
+                            DangerButton(title: "确认退出", enabled: !busy, glass: true, microFloat: true) {
                                 state.send(.logout, "正在退出登录")
                             }
-                            SmallButton(title: "取消", glass: true) { state.logoutArmed = false }
+                            SmallButton(title: "取消", glass: true, microFloat: true) { state.logoutArmed = false }
                         }
                         .padding(.top, 10)
                     }
