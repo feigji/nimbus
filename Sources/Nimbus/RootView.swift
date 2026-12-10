@@ -926,6 +926,7 @@ struct TokenWizardModal: View {
 /// 后面），不用用户再去地址栏复制。登录态（Cookie）存在系统默认数据
 /// 区，下次打开不用重登。
 struct AuthWebSheet: View {
+    @EnvironmentObject var state: AppState
     let url: URL
     var onToken: (String) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -938,7 +939,7 @@ struct AuthWebSheet: View {
                 Spacer()
                 Button("取消") { dismiss() }
                     .buttonStyle(.plain)
-                    .foregroundColor(.accent)
+                    .foregroundColor(state.pal.accent)
             }
             .padding(16)
             AuthWebView(url: url, onToken: onToken)
