@@ -145,11 +145,11 @@ struct SettingsView: View {
                 // 界面与偏好
                 VStack(spacing: 0) {
                     settingRow(title: "界面风格", desc: "深色 / 浅色 / 透明（整窗一块玻璃，看桌面）") {
-                        SegControl(labels: ["深色", "浅色", "透明"], selection: themeSel, glass: true)
+                        SegControl(labels: ["深色", "浅色", "透明"], selection: themeSel, glass: true, microFloat: true)
                     }
                     Divider().opacity(0.4)
                     settingRow(title: "默认分享有效期", desc: "生成分享链接时默认使用") {
-                        SegControl(labels: ["1 天", "7 天", "30 天", "永久"], selection: periodSel, glass: true)
+                        SegControl(labels: ["1 天", "7 天", "30 天", "永久"], selection: periodSel, glass: true, microFloat: true)
                     }
                     Divider().opacity(0.4)
                     settingRow(title: "窗口透明度", desc: "0% 纯白实底 · 60% 很透 · 当前 \(Int(state.windowTransparency * 100))%") {
@@ -181,11 +181,11 @@ struct SettingsView: View {
                     }
                     Divider().opacity(0.4)
                     settingRow(title: "下载并发", desc: "默认 4（实测 12 并发 + 8MB 块最快）") {
-                        SegControl(labels: ["2", "4", "8", "12", "16"], selection: downloadParallelismSel, glass: true)
+                        SegControl(labels: ["2", "4", "8", "12", "16"], selection: downloadParallelismSel, glass: true, microFloat: true)
                     }
                     Divider().opacity(0.4)
                     settingRow(title: "下载分片大小", desc: "默认 4 MB（大文件用）") {
-                        SegControl(labels: ["1 MB", "2 MB", "4 MB", "8 MB"], selection: downloadChunkSizeSel, glass: true)
+                        SegControl(labels: ["1 MB", "2 MB", "4 MB", "8 MB"], selection: downloadChunkSizeSel, glass: true, microFloat: true)
                     }
                     Divider().opacity(0.4)
                     settingRow(title: "开机时启动", desc: "登录 Mac 后自动打开 Nimbus") {

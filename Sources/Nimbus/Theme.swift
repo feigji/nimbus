@@ -366,6 +366,22 @@ extension View {
     }
 }
 
+/// 条件聚光灯描边（v0.5.42）：enabled 时挂 Linear 描边，不启用时原样返回。
+/// 只给 SegControl 用——微浮模式不要两种悬停叠加。
+struct ConditionalSpotlightBorder: ViewModifier {
+    var enabled: Bool
+    @ObservedObject var state: SpotlightState
+    var accent: Color
+    var dark: Bool
+    func body(content: Content) -> some View {
+        if enabled {
+            content.spotlightBorder(state, accent: accent, dark: dark, cornerRadius: 9)
+        } else {
+            content
+        }
+    }
+}
+
 /// 按压回弹 ButtonStyle：点击时轻微缩小到 0.975，松开回弹（0.22 秒）。
 /// 只给可点卡片用（快捷卡、分段选项）；不铺任何底色，行为同 .plain。
 struct PressScaleButtonStyle: ButtonStyle {
@@ -575,32 +591,27 @@ struct SegControl: View {
     /// （.clear），不铺 segBg 底；选中段的 segOn 底保留，用来认选中项。
     /// 默认 false，其他页（分享弹窗等）不动。
     var glass: Bool = false
+    /// v0.5.42：true = 微浮悬停（设置页专用）——小卡片上 Linear 描边太不
+    /// 明显（1px 边框、小卡片、浅色下光晕更淡，悬上去看不出悬在哪个选项
+    /// 上），改回 2px 上浮 + 小而紧的淡阴影 + 背景微变 + 边框略深；
+    /// false = Linear 聚光灯描边（分享弹窗等其他页不动）。
+    var microFloat: Bool = false
 
     /// 分段聚光灯共享状态（v0.5.41 Linear 描边）：各段共用一个，
     /// 鼠标在条内移动时各段的描边一起亮、按各自位置发光（联动）。
+    /// 微浮模式不用它（不挂 spotlightGrid / spotlightBorder）。
     @StateObject private var spotlight = SpotlightState()
+    /// 微浮模式下当前悬停的段下标（Linear 模式不用）。
+    @State private var hoveredIndex: Int? = nil
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(labels.indices, id: \.self) { i in
-                Button {
-                    selection = i
-                } label: {
-                    Text(labels[i])
-                        .font(.system(size: 13))
-                        .foregroundColor(selection == i ? state.pal.text : state.pal.muted)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(selection == i ? state.pal.segOn : Color.clear)
-                        )
-                        .spotlightBorder(spotlight, accent: state.pal.accent, dark: state.dark, cornerRadius: 9)
-                }
-                .buttonStyle(PressScaleButtonStyle())
+        Group {
+            if microFloat {
+                segRow
+            } else {
+                segRow.spotlightGrid(spotlight)
             }
         }
-        .spotlightGrid(spotlight)
         .padding(3)
         .background(
             Group {
@@ -610,6 +621,52 @@ struct SegControl: View {
             }
         )
         .settingsGlass(glass, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+    }
+
+    /// 分段条本体（两模式共用）：每段一个按钮，悬停效果按 microFloat 分流。
+    private var segRow: some View {
+        HStack(spacing: 2) {
+            ForEach(labels.indices, id: \.self) { i in
+                segButton(i)
+            }
+        }
+    }
+
+    /// 单段按钮：微浮模式 = 2px 上浮 + 小而紧的淡阴影 + 背景微变 + 边框略深
+    /// （0.22 秒 easeOut，不弹跳）；Linear 模式 = 聚光灯描边（v0.5.41 原样）。
+    /// 按压仍是 PressScaleButtonStyle（0.975），两模式一致。
+    @ViewBuilder
+    private func segButton(_ i: Int) -> some View {
+        let selected = selection == i
+        let hovered = microFloat && hoveredIndex == i
+        Button {
+            selection = i
+        } label: {
+            Text(labels[i])
+                .font(.system(size: 13))
+                .foregroundColor(selected ? state.pal.text : state.pal.muted)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(selected ? state.pal.segOn : (hovered ? state.pal.hoverBg : Color.clear))
+                )
+                .overlay(
+                    Group {
+                        if microFloat {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(hovered ? state.pal.stroke : Color.clear, lineWidth: 1)
+                        }
+                    }
+                )
+                .offset(y: hovered ? -2 : 0)
+                .shadow(color: .black.opacity(hovered ? (state.dark ? 0.22 : 0.10) : 0),
+                        radius: hovered ? 5 : 0, x: 0, y: hovered ? 2 : 0)
+                .onHover { if microFloat { hoveredIndex = $0 ? i : nil } }
+                .animation(.easeOut(duration: 0.22), value: hovered)
+                .modifier(ConditionalSpotlightBorder(enabled: !microFloat, state: spotlight, accent: state.pal.accent, dark: state.dark))
+        }
+        .buttonStyle(PressScaleButtonStyle())
     }
 }
 
