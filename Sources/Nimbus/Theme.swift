@@ -257,6 +257,125 @@ extension View {
     }
 }
 
+// MARK: - Linear 聚光灯描边（v0.5.41）
+// 卡片本身不动（无上浮、无放大、无外阴影），1px 描边跟随鼠标发光。
+// 网格内所有卡片共享一个 SpotlightState（鼠标位置以网格坐标计），
+// 每张卡片按自己的 frame 换算成本地坐标画光晕，邻近卡片的边缘会一起
+// 发光（联动）。鼠标离开网格后描边淡出。深色用高透明度、浅色用低透明度。
+
+/// 聚光灯共享状态：一组卡片网格共用一个实例（@StateObject 建在网格处）。
+final class SpotlightState: ObservableObject {
+    /// 鼠标在网格坐标系里的位置；鼠标不在网格内时为 nil。
+    @Published var mouse: CGPoint? = nil
+    /// 鼠标是否在网格内（控制描边光晕整体淡入淡出）。
+    @Published var isInside: Bool = false
+    /// 本网格专用的坐标空间名（多组网格并存时互不干扰）。
+    let spaceName: String = "spotlight-\(UUID().uuidString)"
+}
+
+extension View {
+    /// 网格容器：挂在卡片行的 HStack 上，追踪鼠标位置并写进共享 state。
+    /// 必须和 spotlightBorder 配对使用（同一 state 实例）。
+    func spotlightGrid(_ state: SpotlightState) -> some View {
+        self
+            .coordinateSpace(name: state.spaceName)
+            .background(Color.clear)
+            .contentShape(Rectangle())
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let location):
+                    state.mouse = location
+                    state.isInside = true
+                case .ended:
+                    state.mouse = nil
+                    state.isInside = false
+                @unknown default:
+                    break
+                }
+            }
+    }
+}
+
+/// 聚光灯描边 ViewModifier：1px 边框上的径向光晕（跟鼠标）+ 卡片内部微弱反光（仅悬停本卡时）。
+/// 必须是 struct + @ObservedObject——函数式写法里 GeometryReader 闭包捕获的 state 不会被订阅，
+/// 鼠标移动时光晕不会更新；只有 ViewModifier 持有 @ObservedObject 才会随 state 变化重绘。
+/// accent：光晕强调色（统一用 pal.accent 蓝色）；dark：深色用高透明度，浅色用低透明度。
+/// cornerRadius：与卡片圆角一致（大卡 22，分段小卡 9）。
+struct SpotlightBorderModifier: ViewModifier {
+    @ObservedObject var state: SpotlightState
+    var accent: Color
+    var dark: Bool
+    var cornerRadius: CGFloat = 22
+
+    func body(content: Content) -> some View {
+        content.overlay(
+            GeometryReader { proxy in
+                let size = proxy.size
+                let frame = proxy.frame(in: .named(state.spaceName))
+                let mouse = state.mouse ?? CGPoint(x: -10000, y: -10000)
+                let local = CGPoint(x: mouse.x - frame.minX, y: mouse.y - frame.minY)
+                let cx: CGFloat = size.width > 0 ? local.x / size.width : -10
+                let cy: CGFloat = size.height > 0 ? local.y / size.height : -10
+                let center = UnitPoint(x: cx, y: cy)
+                let hoveringThis = local.x >= 0 && local.x <= size.width && local.y >= 0 && local.y <= size.height
+                // 深色：描边 0.95→0.28、内反光 0.14；浅色：描边 0.55→0.18、内反光 0.07（白卡上看得见、不刺眼）。
+                let b0: Double = dark ? 0.95 : 0.55
+                let b1: Double = dark ? 0.28 : 0.18
+                let inner: Double = dark ? 0.14 : 0.07
+                ZStack {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(
+                            RadialGradient(
+                                gradient: Gradient(stops: [
+                                    .init(color: accent.opacity(inner), location: 0),
+                                    .init(color: .clear, location: 0.68)
+                                ]),
+                                center: center,
+                                startRadius: 0,
+                                endRadius: 220
+                            )
+                        )
+                        .opacity(hoveringThis ? 1 : 0)
+                        .animation(.easeOut(duration: 0.22), value: hoveringThis)
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(
+                            RadialGradient(
+                                gradient: Gradient(stops: [
+                                    .init(color: accent.opacity(b0), location: 0),
+                                    .init(color: accent.opacity(b1), location: 0.42),
+                                    .init(color: .clear, location: 0.7)
+                                ]),
+                                center: center,
+                                startRadius: 0,
+                                endRadius: 240
+                            ),
+                            lineWidth: 1
+                        )
+                        .opacity(state.isInside ? 1 : 0)
+                        .animation(.easeOut(duration: 0.22), value: state.isInside)
+                }
+            }
+        )
+    }
+}
+
+extension View {
+    /// 聚光灯描边（见 SpotlightBorderModifier）。
+    func spotlightBorder(_ state: SpotlightState, accent: Color, dark: Bool, cornerRadius: CGFloat = 22) -> some View {
+        modifier(SpotlightBorderModifier(state: state, accent: accent, dark: dark, cornerRadius: cornerRadius))
+    }
+}
+
+/// 按压回弹 ButtonStyle：点击时轻微缩小到 0.975，松开回弹（0.22 秒）。
+/// 只给可点卡片用（快捷卡、分段选项）；不铺任何底色，行为同 .plain。
+struct PressScaleButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.975 : 1)
+            .animation(.easeOut(duration: 0.22), value: configuration.isPressed)
+    }
+}
+
 /// v0.5.10：设置页按钮的原生 Liquid Glass（.clear）——只给设置页用，
 /// 用 glass: true 打开；默认 false，其他页（弹窗、任务页等）一字不动。
 /// 注意：.glassEffect 是 macOS 26 才有的 API，部署目标 macOS 13，
@@ -457,6 +576,10 @@ struct SegControl: View {
     /// 默认 false，其他页（分享弹窗等）不动。
     var glass: Bool = false
 
+    /// 分段聚光灯共享状态（v0.5.41 Linear 描边）：各段共用一个，
+    /// 鼠标在条内移动时各段的描边一起亮、按各自位置发光（联动）。
+    @StateObject private var spotlight = SpotlightState()
+
     var body: some View {
         HStack(spacing: 2) {
             ForEach(labels.indices, id: \.self) { i in
@@ -472,10 +595,12 @@ struct SegControl: View {
                             RoundedRectangle(cornerRadius: 9, style: .continuous)
                                 .fill(selection == i ? state.pal.segOn : Color.clear)
                         )
+                        .spotlightBorder(spotlight, accent: state.pal.accent, dark: state.dark, cornerRadius: 9)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScaleButtonStyle())
             }
         }
+        .spotlightGrid(spotlight)
         .padding(3)
         .background(
             Group {

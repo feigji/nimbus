@@ -3,11 +3,10 @@ import SwiftUI
 struct PerfView: View {
     @EnvironmentObject var state: AppState
 
-    /// 悬停动画（hoverLift，见 Theme.swift：上浮 −2px + 阴影 + .easeOut 0.18）：
-    /// 三张统计卡共用一个 id（同一时间只可能悬停一张），KV 卡单独一个 Bool；
-    /// 可点击与不可点击的卡片用同一套强度。
-    @State private var hoveredStat: Int? = nil
-    @State private var hoveredKV = false
+    /// 统计卡聚光灯共享状态（v0.5.41 Linear 描边）：三张统计卡共用一个，
+    /// 鼠标在行内移动时三张卡的描边一起亮、按各自位置发光（联动）。
+    /// KV 卡与子进程明细行是容器/行，不再有悬停动画。
+    @StateObject private var statSpotlight = SpotlightState()
 
     private var engine: TransferEngine { state.transferEngine }
 
@@ -84,8 +83,7 @@ struct PerfView: View {
                     .frame(maxHeight: .infinity, alignment: .top)
                     .cardStyle(state.pal, padding: 16)
                     .contentShape(Rectangle())
-                    .onHover { hoveredStat = $0 ? 0 : nil }
-                    .hoverLift(hoveredStat == 0)
+                    .spotlightBorder(statSpotlight, accent: state.pal.accent, dark: state.dark)
 
                     VStack(alignment: .leading, spacing: 0) {
                         Text("内存占用")
@@ -105,8 +103,7 @@ struct PerfView: View {
                     .frame(maxHeight: .infinity, alignment: .top)
                     .cardStyle(state.pal, padding: 16)
                     .contentShape(Rectangle())
-                    .onHover { hoveredStat = $0 ? 1 : nil }
-                    .hoverLift(hoveredStat == 1)
+                    .spotlightBorder(statSpotlight, accent: state.pal.accent, dark: state.dark)
 
                     VStack(alignment: .leading, spacing: 0) {
                         Text("bdpan 引擎")
@@ -125,9 +122,9 @@ struct PerfView: View {
                     .frame(maxHeight: .infinity, alignment: .top)
                     .cardStyle(state.pal, padding: 16)
                     .contentShape(Rectangle())
-                    .onHover { hoveredStat = $0 ? 2 : nil }
-                    .hoverLift(hoveredStat == 2)
+                    .spotlightBorder(statSpotlight, accent: state.pal.accent, dark: state.dark)
                 }
+                .spotlightGrid(statSpotlight)
 
                 // 子进程明细：五个逻辑引擎。传输/上传引擎不常驻独立进程，
                 // 其内存/CPU 记在主进程内，不伪造 OS 进程数据；只列真实调用计数与运行状态。
@@ -199,8 +196,6 @@ struct PerfView: View {
                 }
                 .cardStyle(state.pal, padding: 20)
                 .contentShape(Rectangle())
-                .onHover { hoveredKV = $0 }
-                .hoverLift(hoveredKV)
                 .padding(.top, 16)
             }
             // 各页整体往上提：内容区顶部内边距 22→10（左右 24、下边 24 不变）。
@@ -226,9 +221,6 @@ struct SmoothNumberText: View, Animatable {
 }
 
 private struct EngineRow: View {
-    /// 行悬停态（本 struct 只在 PerfView 用，@State 放行内即可）；
-    /// 表头行（header）不加悬停。
-    @State private var hovered = false
     var header = false
     let name: String
     let role: String
@@ -287,8 +279,6 @@ private struct EngineRow: View {
         }
         .padding(.vertical, 8)
         .contentShape(Rectangle())
-        .onHover { hovered = $0 }
-        .hoverLift(!header && hovered)
     }
 }
 

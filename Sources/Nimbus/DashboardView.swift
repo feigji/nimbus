@@ -3,6 +3,10 @@ import SwiftUI
 struct DashboardView: View {
     @EnvironmentObject var state: AppState
 
+    /// 快捷卡聚光灯共享状态（v0.5.41 Linear 描边）：三张卡共用一个，
+    /// 鼠标在行内移动时三张卡的描边一起亮、按各自位置发光（联动）。
+    @StateObject private var quickSpotlight = SpotlightState()
+
     /// 首页卡片统一间距：第一行、第二行共用这同一个常量。
     /// v0.4.5 缝不一致的根因（不是 GeometryReader 量错宽）：
     /// GeometryReader 是本 VStack 的直接子视图，和快捷行 HStack 拿到的是
@@ -50,6 +54,7 @@ struct DashboardView: View {
                     quickCard(page: .tasks, icon: "arrow.up.arrow.down", title: "传输", desc: "下载与上传任务")
                     quickCard(page: .transfer, icon: "tray.and.arrow.down.fill", title: "转存", desc: "把分享链接存进网盘")
                 }
+                .spotlightGrid(quickSpotlight)
 
                 Text("最近动态")
                     .font(.system(size: 11))
@@ -244,18 +249,19 @@ struct DashboardView: View {
     }
 
     private func quickCard(page: Page, icon: String, title: String, desc: String) -> some View {
-        QuickCardView(page: page, icon: icon, title: title, desc: desc)
+        QuickCardView(page: page, icon: icon, title: title, desc: desc, spotlight: quickSpotlight)
     }
 }
 
-/// 快速访问卡片：照设计稿 .quick:hover，上浮 -2px + 阴影 + 背景变亮（macOS 13 可用 API）。
+/// 快速访问卡片：v0.5.41 Linear 聚光灯描边——卡片本身不动，1px 描边跟鼠标发光，
+/// 悬停本卡时内部另有微弱反光，点击轻微按压回弹。旧的上浮 -2px + 大阴影已拿掉。
 private struct QuickCardView: View {
     @EnvironmentObject var state: AppState
     let page: Page
     let icon: String
     let title: String
     let desc: String
-    @State private var hover = false
+    let spotlight: SpotlightState
 
     var body: some View {
         Button {
@@ -289,16 +295,9 @@ private struct QuickCardView: View {
             // 与约 300pt 卡宽的比接近黄金比例。
             .frame(minHeight: 160, maxHeight: .infinity, alignment: .top)
             .cardStyle(state.pal, padding: 16)
-            .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(Color.white.opacity(hover ? 0.05 : 0))
-            )
+            .spotlightBorder(spotlight, accent: state.pal.accent, dark: state.dark)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .offset(y: hover ? -2 : 0)
-        .shadow(color: .black.opacity(hover ? 0.28 : 0), radius: hover ? 12 : 0, y: hover ? 6 : 0)
-        .onHover { hover = $0 }
-        .animation(.easeOut(duration: 0.18), value: hover)
+        .buttonStyle(PressScaleButtonStyle())
     }
 }

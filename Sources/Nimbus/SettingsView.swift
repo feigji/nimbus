@@ -12,10 +12,6 @@ struct SettingsView: View {
     @State private var launchAtLogin = false
     @State private var launchMsg = ""
 
-    /// 悬停动画（hoverLift，见 Theme.swift）：行用标题作 id，卡片用分组 id。
-    @State private var hoveredRow: String? = nil
-    @State private var hoveredCard: String? = nil
-
     private var themeSel: Binding<Int> {
         Binding(
             get: {
@@ -216,8 +212,6 @@ struct SettingsView: View {
                 // v0.5.7：缓存两行已搬去下面独立的缓存卡，这张偏好卡
                 // 不再跟着 pulse——点清除只亮缓存卡，显眼、不整页闪。
                 .contentShape(Rectangle())
-                .onHover { hoveredCard = $0 ? "prefs" : nil }
-                .hoverLift(hoveredCard == "prefs" && hoveredRow == nil)
                 .onAppear {
                     launchAtLogin = SMAppService.mainApp.status == .enabled
                     downloadDirPath = TransferEngine.defaultDownloadDirectory().path
@@ -254,8 +248,6 @@ struct SettingsView: View {
                 // withAnimation。
                 .brightness(cachePulse ? 0.10 : 0)
                 .contentShape(Rectangle())
-                .onHover { hoveredCard = $0 ? "cache" : nil }
-                .hoverLift(hoveredCard == "cache" && hoveredRow == nil)
                 .padding(.top, 16)
 
                 // 搜索（v0.5.28）：PanSou 搜索服务——版本、插件数、日志、缓存、代理。
@@ -296,8 +288,6 @@ struct SettingsView: View {
                 }
                 .cardStyle(state.pal, padding: 20)
                 .contentShape(Rectangle())
-                .onHover { hoveredCard = $0 ? "search" : nil }
-                .hoverLift(hoveredCard == "search" && hoveredRow == nil)
                 .padding(.top, 16)
 
                 // 全盘 API 授权：横向长条样式（通栏、收矮、标题+状态+按钮
@@ -359,8 +349,6 @@ struct SettingsView: View {
                 }
                 .cardStyle(state.pal, padding: 14)
                 .contentShape(Rectangle())
-                .onHover { hoveredCard = $0 ? "api" : nil }
-                .hoverLift(hoveredCard == "api")
                 .padding(.top, 16)
 
                 // bdpan 账号
@@ -395,8 +383,6 @@ struct SettingsView: View {
                 }
                 .cardStyle(state.pal, padding: 20)
                 .contentShape(Rectangle())
-                .onHover { hoveredCard = $0 ? "bdpan" : nil }
-                .hoverLift(hoveredCard == "bdpan")
                 .padding(.top, 16)
             }
             // 各页整体往上提：内容区顶部内边距 22→10（左右 24、下边 24 不变）。
@@ -501,7 +487,5 @@ struct SettingsView: View {
         }
         .padding(.vertical, 13)
         .contentShape(Rectangle())
-        .onHover { hoveredRow = $0 ? title : nil }
-        .hoverLift(hoveredRow == title)
     }
 }
