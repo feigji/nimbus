@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 
 struct RootView: View {
     @EnvironmentObject var state: AppState
@@ -486,105 +487,535 @@ struct FatalView: View {
     }
 }
 
-/// 苹果风格的简洁登录页：logo + 一行副标题 + 居中胶囊大按钮。
-/// 大段安全须知卡片和“我已阅读”勾选框已删掉——视觉重心不再是一段文字；
-/// 底部只留一行小字灰色说明，“安全须知”四个字可点，点开弹窗看全文，
-/// 不阻断登录流程。NOTICE_SUMMARY 文本仍在 AppState.swift 里，只是不铺在页上。
+/// 两步登录页（v0.5.40，按网页演示逐字照做）：
+/// 登录页就是窗口本身——不透明纯色底铺满整个窗口（含标题栏区域，盖住
+/// 顶部那条紫蓝渐变带），不嵌套小框、无渐变带、无副标题、无步骤文字。
+/// 第一步只一个“打开授权页面”按钮；点后按钮隐藏，只一行带转圈的
+/// 等待文字 + 一行小灰字“我已授权 · 重新打开授权页面”；授权成功
+/// （轮询自动识别）绿勾“授权成功，正在进入下一步…”1.3 秒后切第二步。
+/// 第二步只填 Token：标签“百度 Token”、输入框、“如何获取 Token？”
+/// （弹窗向导）、“完成，进入 Nimbus”；空 Token 点完成显示灰字提示
+/// （不是红字）；保存成功绿勾“Token 已保存，正在进入…”1.3 秒后进主界面。
+/// 两步面板切换 0.3s 淡入上移。
 struct LoginView: View {
     @EnvironmentObject var state: AppState
+    /// 空 Token 点完成时显示的灰字提示；一输入就消失。
+    @State private var showEmptyTokenHint = false
+    /// “如何获取 Token？”向导弹窗是否打开。
+    @State private var wizardOpen = false
 
     var body: some View {
+        ZStack {
+            // 不透明背景铺满整个窗口（含标题栏区域）：浅色纯白、深色
+            // 43,40,51，不跟窗口透明度走——登录页本身盖住顶部那条
+            // 透桌面壁纸的紫蓝渐变带。
+            (state.dark ? Palette.rgba(43, 40, 51) : Palette.rgba(255, 255, 255))
+                .ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                Spacer()
+
+                ZStack {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .fill(LinearGradient(
+                            colors: [Palette.rgba(74, 144, 255), Palette.rgba(37, 99, 235)],
+                            startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(width: 58, height: 58)
+                        .shadow(color: Palette.rgba(37, 99, 235).opacity(0.45), radius: 16, y: 6)
+                    Image(systemName: "cloud.fill")
+                        .font(.system(size: 28))
+                        .foregroundColor(.white)
+                }
+                Text("Nimbus")
+                    .font(.system(size: 24, weight: .bold))
+                    .foregroundColor(state.pal.text)
+                    .padding(.top, 12)
+
+                // 两步面板切换：0.3s 淡入上移。
+                Group {
+                    if state.loginStep == .auth {
+                        authStep
+                    } else {
+                        tokenStep
+                    }
+                }
+                .transition(.opacity.combined(with: .offset(y: 12)))
+                .animation(.easeOut(duration: 0.3), value: state.loginStep)
+                .padding(.top, 28)
+
+                Spacer()
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, 24)
+
+            // “如何获取 Token？”向导弹窗（单个居中弹窗，不嵌套）。
+            if wizardOpen {
+                TokenWizardModal(isOpen: $wizardOpen)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            }
+        }
+        .animation(.easeOut(duration: 0.3), value: wizardOpen)
+    }
+
+    // -- 第一步：浏览器授权 -----------------------------------------------
+    private var authStep: some View {
         VStack(spacing: 0) {
-            Spacer()
-
-            ZStack {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(LinearGradient(
-                        colors: [Palette.rgba(74, 144, 255), Palette.rgba(37, 99, 235)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: 58, height: 58)
-                    .shadow(color: Palette.rgba(37, 99, 235).opacity(0.45), radius: 16, y: 6)
-                Image(systemName: "cloud.fill")
-                    .font(.system(size: 28))
-                    .foregroundColor(.white)
-            }
-            Text("Nimbus")
-                .font(.system(size: 24, weight: .bold))
-                .foregroundColor(state.pal.text)
-                .padding(.top, 12)
-            Text("登录你的百度网盘后，即可转存、分享与管理文件。")
-                .font(.system(size: 14))
-                .foregroundColor(state.pal.muted)
-                .padding(.top, 4)
-
-            // 主按钮默认可用、居中，不再被勾选框置灰。
-            PrimaryButton(title: "打开授权页面", enabled: state.busy == nil) {
-                state.setConfirmed()
-                state.send(.loginScript, "正在获取授权链接")
-            }
-            .padding(.top, 28)
-
-            // 轮询中：稳定的等待行（不用 busy 标签，busy 每 3 秒一闪一灭会抖）。
-            if state.authPollActive {
+            if state.loginAuthed {
+                // 已授权成功态：绿勾 + 提示，1.3 秒后切第二步（AppState 里定时）。
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundColor(state.pal.green)
+                    Text("授权成功，正在进入下一步…")
+                        .font(.system(size: 14))
+                        .foregroundColor(state.pal.text)
+                }
+            } else if state.authPollActive {
+                // 轮询中：只一行带转圈的等待文字 + 一行小灰字手动兜底。
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("已打开授权页面，正在等待你在浏览器中完成授权…")
+                    Text("正在等待你在浏览器中完成授权…")
                         .font(.system(size: 13))
                         .foregroundColor(state.pal.muted)
                 }
-                .padding(.top, 14)
+                HStack(spacing: 6) {
+                    Button("我已授权") {
+                        state.stopAuthPoll()
+                        state.sendForce(.loginScript, "正在领取授权")
+                    }
+                    .buttonStyle(.plain)
+                    Text("·")
+                        .foregroundColor(state.pal.faint)
+                    Button("重新打开授权页面") {
+                        if let u = state.authURL {
+                            state.openURL(u)
+                            state.startAuthPoll()
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+                .font(.system(size: 13))
+                .foregroundColor(state.pal.muted)
+                .padding(.top, 12)
             } else if let label = state.busy {
+                // 正在取授权链接（短暂）：转圈 + 忙碌文案，按钮先藏起来。
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text(label)
                         .font(.system(size: 13))
                         .foregroundColor(state.pal.muted)
                 }
-                .padding(.top, 14)
-            }
-
-            // 手动兜底：浏览器授权后一般由轮询自动识别；轮询超时或没识别到时，
-            // 用这个次要按钮手动确认。“重新打开”会重开浏览器并重启 5 分钟轮询。
-            if state.authURL != nil {
-                HStack(spacing: 12) {
-                    GhostButton(title: "我已授权") {
-                        state.stopAuthPoll()
-                        state.sendForce(.loginScript, "正在领取授权")
-                    }
-                    GhostButton(title: "重新打开授权页面") {
-                        if let u = state.authURL {
-                            state.openURL(u)
-                            state.startAuthPoll()
-                        }
-                    }
+            } else {
+                // 初始：只一个按钮。
+                PrimaryButton(title: "打开授权页面") {
+                    state.setConfirmed()
+                    state.send(.loginScript, "正在获取授权链接")
                 }
-                .padding(.top, 14)
             }
 
-            if !state.loginMsg.isEmpty {
+            // 登录失败 / 超时等提示：灰字，不用原来那句金色。
+            if !state.loginMsg.isEmpty && !state.loginAuthed {
                 Text(state.loginMsg)
-                    .font(.system(size: 13.5))
-                    .foregroundColor(state.pal.gold)
+                    .font(.system(size: 13))
+                    .foregroundColor(state.pal.muted)
+                    .multilineTextAlignment(.center)
                     .padding(.top, 12)
             }
+        }
+    }
 
-            Spacer()
+    // -- 第二步：粘贴 Token ------------------------------------------------
+    private var tokenStep: some View {
+        VStack(spacing: 0) {
+            if state.loginTokenSaved {
+                // 保存成功态：绿勾 + 提示，1.3 秒后进主界面（AppState 里定时）。
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundColor(state.pal.green)
+                    Text("Token 已保存，正在进入…")
+                        .font(.system(size: 14))
+                        .foregroundColor(state.pal.text)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("百度 Token")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(state.pal.text)
+                    SecureField("粘贴从百度开放平台获取的 access_token", text: $state.tokenInput)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 14))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(state.pal.inputBg))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(state.pal.inputStroke, lineWidth: 1))
+                        .padding(.top, 8)
+                        .onChange(of: state.tokenInput) { _ in
+                            showEmptyTokenHint = false
+                            state.loginTokenError = ""
+                        }
+                    Button("如何获取 Token？") { wizardOpen = true }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 13))
+                        .foregroundColor(state.pal.accent)
+                        .padding(.top, 10)
+                }
+                .frame(maxWidth: 360)
 
-            // 底部一行小字灰色说明；“安全须知”可点开弹窗看全文。
-            HStack(spacing: 0) {
-                Text("登录即表示你同意")
-                    .foregroundColor(state.pal.muted)
-                Button("安全须知") {
-                    state.noticeOpen = true
+                PrimaryButton(title: "完成，进入 Nimbus", enabled: state.busy == nil) {
+                    let token = state.tokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if token.isEmpty {
+                        showEmptyTokenHint = true
+                    } else {
+                        showEmptyTokenHint = false
+                        state.send(.saveToken(token: token), "正在校验令牌")
+                    }
+                }
+                .padding(.top, 20)
+
+                if showEmptyTokenHint {
+                    Text("请先粘贴百度 Token")
+                        .font(.system(size: 13))
+                        .foregroundColor(Palette.rgba(110, 110, 115))
+                        .padding(.top, 10)
+                } else if !state.loginTokenError.isEmpty {
+                    Text(state.loginTokenError)
+                        .font(.system(size: 13))
+                        .foregroundColor(state.pal.muted)
+                        .multilineTextAlignment(.center)
+                        .padding(.top, 10)
+                }
+            }
+        }
+    }
+}
+
+/// “如何获取 Token？”向导弹窗（v0.5.40，单个居中弹窗，不嵌套）：
+/// 660×390 横向长方形，圆角 18，遮罩 rgba(28,28,30,0.32) 盖满窗口；
+/// 文字居中 17px、行高 1.7，内容最大宽 460px；右上角 ×、点遮罩或
+/// Esc 关闭（不改主页面）；出现 0.3s 淡入 + 轻微上移缩放，消失同样
+/// 平滑；步骤切换 0.3s 淡入 + 轻微右移；步骤靠右侧垂直居中的圆形
+/// 箭头“›”切换（48×48；第一步可点，第二步未填 AppKey 时灰色点不动，
+/// 第三步隐藏）。第三步只有一只蓝色按钮“请点此授权”，授权链接只在
+/// 内部生成、不展示给用户；点后在内嵌网页（WKWebView）里打开授权链接，
+/// 用户登录授权后软件直接从网址读到 Access Token、填进弹窗，再点
+/// “下一步”关闭弹窗、Token 自动填入主页面并保存、直接进主界面。
+struct TokenWizardModal: View {
+    @EnvironmentObject var state: AppState
+    @Binding var isOpen: Bool
+    @State private var step = 1
+    @State private var appKey = ""
+    @State private var token = ""
+    @State private var waiting = false
+    @State private var webOpen = false
+
+    /// 授权链接只在内部生成，不展示给用户。
+    private var authURL: URL? {
+        let key = appKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        return URL(string: "https://openapi.baidu.com/oauth/2.0/authorize?response_type=token&client_id=\(key)&redirect_uri=oob&scope=basic,netdisk")
+    }
+
+    /// 右侧箭头是否可点：第一步可点，第二步须先填 AppKey，第三步隐藏。
+    private var arrowEnabled: Bool {
+        if step == 1 { return true }
+        if step == 2 { return !appKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return false
+    }
+
+    private func close() {
+        isOpen = false
+    }
+
+    /// 箭头：第一步 → 第二步；第二步（AppKey 已填）→ 第三步。
+    private func nextStep() {
+        if step == 1 {
+            step = 2
+        } else if step == 2 {
+            guard arrowEnabled else { return }
+            step = 3
+        }
+    }
+
+    /// 第三步“下一步”：关闭弹窗，Token 自动填入主页面第二步输入框
+    /// 并保存、直接进主界面；用户不再回页面粘贴。
+    private func finish() {
+        let t = token
+        close()
+        state.tokenInput = t
+        state.send(.saveToken(token: t), "正在校验令牌")
+    }
+
+    var body: some View {
+        ZStack {
+            // 遮罩：盖满窗口，点它关闭（不改主页面）。
+            Color(.sRGB, red: 28 / 255, green: 28 / 255, blue: 30 / 255, opacity: 0.32)
+                .ignoresSafeArea()
+                .onTapGesture { close() }
+
+            ZStack {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(state.pal.modal)
+                    .shadow(color: .black.opacity(0.25), radius: 24, y: 8)
+
+                // 步骤内容：居中，最大宽 460；切换 0.3s 淡入 + 轻微右移。
+                Group {
+                    if step == 1 { stepOne }
+                    else if step == 2 { stepTwo }
+                    else { stepThree }
+                }
+                .frame(maxWidth: 460)
+                .transition(.opacity.combined(with: .offset(x: -12)))
+                .animation(.easeOut(duration: 0.3), value: step)
+            }
+            .frame(width: 660, height: 390)
+            // 右上角关闭 ×。
+            .overlay(alignment: .topTrailing) {
+                Button(action: close) {
+                    Text("×")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundColor(state.pal.muted)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .foregroundColor(state.pal.accent)
-                .underline()
+                .padding(14)
             }
-            .font(.system(size: 12.5))
-            .padding(.bottom, 28)
+            // 右侧垂直居中圆形箭头“›”（第三步隐藏）。
+            .overlay(alignment: .trailing) {
+                if step < 3 {
+                    Button(action: nextStep) {
+                        Text("›")
+                            .font(.system(size: 26, weight: .medium))
+                            .foregroundColor(.white)
+                            .frame(width: 48, height: 48)
+                            .background(Circle().fill(arrowEnabled ? state.pal.accent : Palette.rgba(142, 142, 147)))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!arrowEnabled)
+                    .padding(.trailing, 18)
+                }
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.horizontal, 24)
+        .onExitCommand { close() }
+        .sheet(isPresented: $webOpen, onDismiss: { if token.isEmpty { waiting = false } }) {
+            if let url = authURL {
+                AuthWebSheet(url: url) { t in
+                    token = t
+                    waiting = false
+                    webOpen = false
+                }
+            }
+        }
+    }
+
+    // -- 向导第一步 ---------------------------------------------------------
+    private var stepOne: some View {
+        HStack(spacing: 0) {
+            Button("打开百度网盘开放平台") {
+                if let u = URL(string: "https://pan.baidu.com/union/console/applist") {
+                    NSWorkspace.shared.open(u)
+                }
+            }
+            .buttonStyle(.plain)
+            .foregroundColor(state.pal.accent)
+            Text("，登录后创建一个应用。")
+                .foregroundColor(state.pal.text)
+        }
+        .font(.system(size: 17))
+        .lineSpacing(8)
+        .multilineTextAlignment(.center)
+    }
+
+    // -- 向导第二步 ---------------------------------------------------------
+    private var stepTwo: some View {
+        VStack(spacing: 0) {
+            Text("在应用里找到 AppKey，填入下面这个框里。")
+                .font(.system(size: 17))
+                .foregroundColor(state.pal.text)
+                .multilineTextAlignment(.center)
+                .lineSpacing(8)
+            VStack(alignment: .leading, spacing: 0) {
+                Text("AppKey")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundColor(state.pal.text)
+                TextField("把 AppKey 粘贴到这里", text: $appKey)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 14))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(state.pal.inputBg))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(state.pal.inputStroke, lineWidth: 1))
+                    .padding(.top, 8)
+            }
+            .frame(maxWidth: 360)
+            .padding(.top, 20)
+        }
+    }
+
+    // -- 向导第三步 ---------------------------------------------------------
+    private var stepThree: some View {
+        VStack(spacing: 0) {
+            if !token.isEmpty {
+                // 已拿到 Token：只读框 + 提示 + 全宽“下一步”。
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Access Token")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(state.pal.text)
+                    TextField("", text: .constant(token))
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12, design: .monospaced))
+                        .disabled(true)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(state.pal.inputBg))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(state.pal.inputStroke, lineWidth: 1))
+                        .padding(.top, 8)
+                }
+                .frame(maxWidth: 360)
+                Text("已自动获取，不用再手动复制。")
+                    .font(.system(size: 14))
+                    .foregroundColor(state.pal.muted)
+                    .padding(.top, 14)
+                Button(action: finish) {
+                    Text("下一步")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(LinearGradient(
+                            colors: [Palette.rgba(74, 144, 255), Palette.rgba(37, 99, 235)],
+                            startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .clipShape(RoundedRectangle(cornerRadius: 999, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: 360)
+                .padding(.top, 16)
+            } else if waiting {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在等待授权完成…")
+                        .font(.system(size: 15))
+                        .foregroundColor(state.pal.muted)
+                }
+            } else {
+                Button("请点此授权") {
+                    waiting = true
+                    webOpen = true
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 28)
+                .padding(.vertical, 12)
+                .background(LinearGradient(
+                    colors: [Palette.rgba(74, 144, 255), Palette.rgba(37, 99, 235)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
+                .clipShape(RoundedRectangle(cornerRadius: 999, style: .continuous))
+            }
+        }
+    }
+}
+
+/// 内嵌授权网页（WKWebView，macOS 自带 WebKit，无额外依赖）：
+/// 打开百度 OAuth 授权链接，用户在里面登录并点授权；软件监听网址
+/// 变化，授权完成后直接从网址里读到 Access Token（在 #access_token=
+/// 后面），不用用户再去地址栏复制。登录态（Cookie）存在系统默认数据
+/// 区，下次打开不用重登。
+struct AuthWebSheet: View {
+    let url: URL
+    var onToken: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("百度授权")
+                    .font(.system(size: 15, weight: .semibold))
+                Spacer()
+                Button("取消") { dismiss() }
+                    .buttonStyle(.plain)
+                    .foregroundColor(.accent)
+            }
+            .padding(16)
+            AuthWebView(url: url, onToken: onToken)
+        }
+        .frame(width: 560, height: 700)
+    }
+}
+
+struct AuthWebView: NSViewRepresentable {
+    let url: URL
+    var onToken: (String) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onToken: onToken)
+    }
+
+    func makeNSView(context: Context) -> WKWebView {
+        let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        webView.navigationDelegate = context.coordinator
+        context.coordinator.attach(webView: webView)
+        webView.load(URLRequest(url: url))
+        return webView
+    }
+
+    func updateNSView(_ nsView: WKWebView, context: Context) {}
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        private let onToken: (String) -> Void
+        private weak var webView: WKWebView?
+        private var observation: NSKeyValueObservation?
+        private var timer: Timer?
+        private var found = false
+
+        init(onToken: @escaping (String) -> Void) {
+            self.onToken = onToken
+        }
+
+        deinit {
+            observation?.invalidate()
+            timer?.invalidate()
+        }
+
+        func attach(webView: WKWebView) {
+            self.webView = webView
+            // KVO 监听网址变化（含 # 后面的 fragment 变化）。
+            observation = webView.observe(\.url, options: [.new]) { [weak self] _, _ in
+                self?.check()
+            }
+            // 兜底轮询：每 0.5 秒看一次网址，防止个别跳转不触发上面两路。
+            timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                self?.check()
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            check()
+        }
+
+        private func check() {
+            guard !found, let s = webView?.url?.absoluteString,
+                  let token = Self.extractAccessToken(from: s) else { return }
+            found = true
+            observation?.invalidate()
+            timer?.invalidate()
+            onToken(token)
+        }
+
+        /// 从网址里取 access_token（在 #access_token= 或 ?access_token= 后面，
+        /// 到下一个 & 为止）。百度隐式授权（response_type=token）把它放在
+        /// # 后面，浏览器不会把它发给服务器，但 WKWebView 能直接读到完整网址。
+        static func extractAccessToken(from urlString: String) -> String? {
+            guard let range = urlString.range(of: "access_token=") else { return nil }
+            let rest = urlString[range.upperBound...]
+            let end = rest.firstIndex(of: "&") ?? rest.endIndex
+            let raw = String(rest[..<end])
+            let token = raw.removingPercentEncoding ?? raw
+            return token.isEmpty ? nil : token
+        }
     }
 }

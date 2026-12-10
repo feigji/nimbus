@@ -42,6 +42,9 @@ func bootLog(_ msg: String) {
     }
 }
 
+/// 登录页两步（v0.5.40）：auth = 浏览器授权，token = 粘贴 Token。
+enum LoginStep { case auth, token }
+
 @MainActor
 final class AppState: ObservableObject {
     /// 诊断用的时分秒格式（回收站 rDiag 的“查询于 HH:mm:ss”）。
@@ -108,12 +111,20 @@ final class AppState: ObservableObject {
     @Published var noticeOpen = false
     @Published var authURL: String? = nil
     @Published var loginMsg = ""
-    /// 授权轮询是否在跑：打开浏览器后每 3 秒 whoami 一次，最多 5 分钟。
+    /// 授权轮询是否在跑：打开浏览器后每 2 秒 whoami 一次，最多 5 分钟。
     /// LoginView 据此显示稳定的“正在等待授权…”行，不被 busy 标签闪烁打扰。
     var authPollActive = false
     /// 轮询代次：start/stop 时 +1，旧循环下一次醒来发现代次变了就退出，
     /// 保证同一时间最多一个轮询循环在跑。
     private var authPollGeneration = 0
+    /// 登录页当前步（v0.5.40 两步登录）：auth = 浏览器授权，token = 粘贴 Token。
+    @Published var loginStep: LoginStep = .auth
+    /// 第一步授权成功态：绿勾 + “授权成功，正在进入下一步…”（1.3 秒后切第二步）。
+    @Published var loginAuthed = false
+    /// 第二步 Token 保存成功态：绿勾 + “Token 已保存，正在进入…”（1.3 秒后进主界面）。
+    @Published var loginTokenSaved = false
+    /// 第二步 Token 校验失败文案（灰字显示在登录页；设置页仍用 tokenMsg）。
+    @Published var loginTokenError = ""
 
     @Published var page: Page = .dash
     @Published var activity: [(text: String, when: String)] = []
@@ -362,6 +373,7 @@ final class AppState: ObservableObject {
             guard let self = self, self.checkingGeneration == gen else { return }
             if self.screen == .checking {
                 self.screen = .login
+                self.loginStep = .auth
                 self.loginMsg = "检查登录状态超时（网络较慢或引擎无响应），已跳过自动检查，可直接登录。"
                 bootLog("checking timeout after 8s -> login page")
             }
@@ -652,25 +664,59 @@ final class AppState: ObservableObject {
                 let authed = jstr(v, "authenticated") == "true" || jbool(jval(v, "authenticated"))
                 whoami = v
                 if authed {
-                    // 已认证：停掉授权轮询（若在跑），自动进主界面。
+                    // 已认证：停掉授权轮询（若在跑）。
                     stopAuthPoll()
-                    let first = screen != .main
-                    screen = .main
-                    loginMsg = ""
-                    if first {
-                        refreshQuota()
+                    if screen == .login {
                         if hasToken {
+                            // 已认证且已有 Token：直接进主界面。
+                            screen = .main
+                            loginMsg = ""
+                            loginAuthed = false
+                            refreshQuota()
                             sendForce(.xUinfo, "正在连接全盘 API")
+                            refreshFiles()
+                        } else if loginStep == .auth {
+                            // 已认证但无 Token：显示成功态，1.3 秒后进第二步填 Token。
+                            loginMsg = ""
+                            loginAuthed = true
+                            Task { @MainActor [weak self] in
+                                try? await Task.sleep(nanoseconds: 1_300_000_000)
+                                guard let self = self, self.screen == .login, self.loginAuthed else { return }
+                                self.loginAuthed = false
+                                self.loginStep = .token
+                            }
                         }
-                        refreshFiles()
+                        // 已在第二步：什么都不做，留在第二步等 Token。
+                    } else if screen == .checking {
+                        if hasToken {
+                            screen = .main
+                            loginMsg = ""
+                            refreshQuota()
+                            sendForce(.xUinfo, "正在连接全盘 API")
+                            refreshFiles()
+                        } else {
+                            // 启动检查：已认证但无 Token，落在登录第二步（不进主界面）。
+                            screen = .login
+                            loginStep = .token
+                            loginMsg = ""
+                        }
                     }
+                    // 已在主界面（刷新 whoami）：什么都不做，留在主界面。
                 } else {
-                    screen = .login
+                    // 未认证：回到登录第一步。
+                    if screen != .login {
+                        screen = .login
+                    }
+                    loginStep = .auth
+                    loginAuthed = false
                 }
             case .failure(let e):
-                if screen == .checking { screen = .login }
+                if screen == .checking {
+                    screen = .login
+                    loginStep = .auth
+                }
                 // 轮询中不刷失败文案：还没授权时 whoami 本来就可能失败，
-                // 每 3 秒弹一次错误会刷屏；只在非轮询时提示。
+                // 每 2 秒弹一次错误会刷屏；只在非轮询时提示。
                 if !authPollActive {
                     loginMsg = "检查登录状态失败：\(e)"
                 }
@@ -728,6 +774,10 @@ final class AppState: ObservableObject {
                 logoutArmed = false
                 authURL = nil
                 stopAuthPoll()
+                loginStep = .auth
+                loginAuthed = false
+                loginTokenSaved = false
+                loginTokenError = ""
                 screen = .checking
                 armCheckingTimeout()
                 send(.whoami, "正在检查登录状态")
@@ -952,10 +1002,28 @@ final class AppState: ObservableObject {
                 fCur = "/"
                 fBack = []
                 fFwd = []
-                refreshFiles()
-                send(.xQuota, "正在查询容量")
+                if screen == .login {
+                    // 登录页保存成功：显示成功态，1.3 秒后进主界面。
+                    loginTokenError = ""
+                    loginTokenSaved = true
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: 1_300_000_000)
+                        guard let self = self, self.screen == .login, self.loginTokenSaved else { return }
+                        self.loginTokenSaved = false
+                        self.screen = .main
+                        self.refreshQuota()
+                        self.refreshFiles()
+                    }
+                } else {
+                    refreshFiles()
+                    send(.xQuota, "正在查询容量")
+                }
             case .failure(let e):
-                tokenMsg = "授权校验失败：\(e)"
+                if screen == .login {
+                    loginTokenError = "授权校验失败：\(e)"
+                } else {
+                    tokenMsg = "授权校验失败：\(e)"
+                }
             }
         case .tokenCleared:
             hasToken = false
@@ -1015,7 +1083,9 @@ final class AppState: ObservableObject {
         if let url = jptr(v, "/data/auth_url") as? String, !url.isEmpty {
             authURL = url
             openURL(url)
-            loginMsg = "已打开授权页面，请在浏览器中完成授权，完成后将自动进入。"
+            // v0.5.40：不再写那句金色“已打开授权页面…”——登录页的等待行
+            // 已经在显示状态，再写一行就是用户说的杂乱小字；只清掉旧文案。
+            loginMsg = ""
             // 浏览器授权成功后自动识别：开始轮询 whoami，不再等用户手动点确认。
             startAuthPoll()
             return
@@ -1026,7 +1096,7 @@ final class AppState: ObservableObject {
         loginMsg = msg
     }
 
-    /// 授权轮询：打开浏览器后每 3 秒 whoami 一次，最多 5 分钟（100 次）。
+    /// 授权轮询：打开浏览器后每 2 秒 whoami 一次，最多 5 分钟（150 次）。
     /// 轮询用 sendForce（绕过 send 的 busy 守卫），但每次发之前先看 busy：
     /// 上一次 whoami 还没跑完就跳过这轮，不在串行引擎队列里积压请求。
     /// 轮到 whoami 成功且已认证时，handle 会停掉轮询并切到主界面；
@@ -1036,8 +1106,8 @@ final class AppState: ObservableObject {
         let gen = authPollGeneration
         authPollActive = true
         Task { @MainActor [weak self] in
-            for _ in 0..<100 {
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
+            for _ in 0..<150 {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
                 guard let self = self, self.authPollGeneration == gen else { return }
                 guard self.screen == .login, self.authURL != nil else {
                     self.authPollActive = false
